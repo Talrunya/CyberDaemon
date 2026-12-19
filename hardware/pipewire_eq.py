@@ -62,6 +62,7 @@ class PipeWireEQ:
         self._process: subprocess.Popen[str] | None = None
         self._config_path: Path | None = None
         self._target_sink: str | None = None
+        self._channels: int | None = None
 
         self._state = EQState(
             (0.0,) * len(EQ_FREQUENCIES)
@@ -235,6 +236,7 @@ class PipeWireEQ:
     def _build_config(
         self,
         bands: tuple[float, ...],
+        channels: int = 2,
     ) -> str:
         nodes: list[str] = []
         links: list[str] = []
@@ -272,6 +274,13 @@ class PipeWireEQ:
 
         node_text = ",\n".join(nodes)
         link_text = ",\n".join(links)
+
+        if channels == 8:
+            audio_channels = 8
+            audio_position = "[ FL FR FC LFE RL RR SL SR ]"
+        else:
+            audio_channels = 2
+            audio_position = "[ FL FR ]"
 
         return f"""# ============================================================
 # CyberDaemon generated PipeWire EQ
@@ -327,20 +336,25 @@ context.modules = [
                 ]
             }}
 
-            audio.channels = 2
-            audio.position = [ FL FR ]
+            audio.channels = {audio_channels}
+            audio.position = {audio_position}
 
             capture.props = {{
                 node.name = "{self.NODE_NAME}"
                 node.description = "{self.DESCRIPTION}"
                 media.class = Audio/Sink
                 node.passive = true
+                audio.channels = {audio_channels}
+                audio.position = {audio_position}
             }}
 
             playback.props = {{
                 node.name = "{self.OUTPUT_NAME}"
                 node.description = "{self.DESCRIPTION} Output"
                 node.passive = true
+                node.autoconnect = false
+                audio.channels = {audio_channels}
+                audio.position = {audio_position}
             }}
         }}
     }}
@@ -557,81 +571,269 @@ context.modules = [
             self._config_path = None
 
         self._target_sink = None
+        self._channels = None
 
     # ================================================================
     # ROUTING
     # ================================================================
 
     def _connect_output(
-    self,
-    target_sink: str,
-) -> bool:
-        """
-        Connect CyberDaemon EQ output to the dynamically detected HS80 sink.
+        self,
+        target_sink: str,
+        channels: int,
+    ) -> bool:
+        """Connect every EQ output channel to the matching target input.
 
-        No fixed PipeWire node IDs or port object IDs are used.
-        PipeWire resolves the node names and automatically matches
-        the corresponding FL/FR ports.
+        PipeWire can publish the filter-chain nodes before it publishes their
+        ports. Therefore port discovery is retried for a short period instead
+        of failing immediately after the nodes appear.
         """
 
-        try:
-            result = subprocess.run(
-                [
-                    "pw-cli",
-                    "create-link",
-                    self.OUTPUT_NAME,
-                    "*",
-                    target_sink,
-                    "*",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=5.0,
-                check=False,
+        if channels == 8:
+            channel_names = ("FL", "FR", "FC", "LFE", "RL", "RR", "SL", "SR")
+        else:
+            channel_names = ("FL", "FR")
+
+        required_links = [
+            (
+                f"{self.OUTPUT_NAME}:output_{channel}",
+                f"{target_sink}:playback_{channel}",
             )
+            for channel in channel_names
+        ]
 
-        except (
-            OSError,
-            subprocess.SubprocessError,
-        ) as exc:
+        def read_ports(option: str) -> set[str] | None:
+            try:
+                result = subprocess.run(
+                    ["pw-link", option],
+                    capture_output=True,
+                    text=True,
+                    timeout=5.0,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                print("[CyberDaemon EQ] Could not inspect PipeWire ports:", exc)
+                return None
+
+            if result.returncode != 0:
+                print(
+                    "[CyberDaemon EQ] Port discovery failed:",
+                    result.stderr.strip() or result.stdout.strip(),
+                )
+                return None
+
+            return {line.strip() for line in result.stdout.splitlines() if line.strip()}
+
+        deadline = time.monotonic() + 6.0
+        missing_ports: list[str] = []
+
+        while time.monotonic() < deadline:
+            output_ports = read_ports("-o")
+            input_ports = read_ports("-i")
+
+            if output_ports is None or input_ports is None:
+                return False
+
+            missing_ports = [
+                port
+                for source_port, target_port in required_links
+                for port, available in (
+                    (source_port, output_ports),
+                    (target_port, input_ports),
+                )
+                if port not in available
+            ]
+
+            if not missing_ports:
+                break
+
+            time.sleep(0.15)
+
+        if missing_ports:
             print(
-                "[CyberDaemon EQ] "
-                "create-link failed:",
-                exc,
+                "[CyberDaemon EQ] Required PipeWire ports did not appear:",
+                ", ".join(missing_ports),
             )
             return False
 
-        if result.returncode != 0:
-            error = (
-                result.stderr.strip()
-                or result.stdout.strip()
-            )
+        def current_links() -> str | None:
+            try:
+                result = subprocess.run(
+                    ["pw-link", "-l"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5.0,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                print("[CyberDaemon EQ] Could not inspect existing links:", exc)
+                return None
 
-            if (
-                "exist" in error.lower()
-                or "already" in error.lower()
-            ):
-                return True
+            if result.returncode != 0:
+                print(
+                    "[CyberDaemon EQ] Link inspection failed:",
+                    result.stderr.strip() or result.stdout.strip(),
+                )
+                return None
 
-            print(
-                "[CyberDaemon EQ] "
-                "Link failed:",
-                self.OUTPUT_NAME,
-                "->",
-                target_sink,
-                error,
-            )
+            return result.stdout
+
+        def link_exists(link_text: str, source_port: str, target_port: str) -> bool:
+            lines = link_text.splitlines()
+            for index, line in enumerate(lines):
+                if line.strip() != target_port:
+                    continue
+                for linked_line in lines[index + 1:]:
+                    stripped = linked_line.strip()
+                    if not stripped.startswith("|<-"):
+                        break
+                    if stripped == f"|<- {source_port}":
+                        return True
             return False
+
+        for source_port, target_port in required_links:
+            links = current_links()
+            if links is None:
+                return False
+
+            if link_exists(links, source_port, target_port):
+                continue
+
+            try:
+                result = subprocess.run(
+                    ["pw-link", source_port, target_port],
+                    capture_output=True,
+                    text=True,
+                    timeout=5.0,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                print("[CyberDaemon EQ] Link creation failed:", exc)
+                return False
+
+            # Verify the exact connection; a zero exit code alone is not enough.
+            links = current_links()
+            if links is None or not link_exists(links, source_port, target_port):
+                error = result.stderr.strip() or result.stdout.strip()
+                print(
+                    "[CyberDaemon EQ] Link verification failed:",
+                    source_port,
+                    "->",
+                    target_port,
+                    error or f"pw-link exit code {result.returncode}",
+                )
+                return False
 
         print(
-            "[CyberDaemon EQ] "
-            f"Linked {self.OUTPUT_NAME} -> {target_sink}"
+            "[CyberDaemon EQ] Verified links:",
+            "; ".join(
+                f"{source_port} -> {target_port}"
+                for source_port, target_port in required_links
+            ),
         )
-
         return True
 
 
 
+    def _disconnect_output(
+        self,
+        target_sink: str,
+        channels: int,
+    ) -> bool:
+        """Remove only the exact EQ-output links to one downstream branch."""
+        channel_names = (
+            ("FL", "FR", "FC", "LFE", "RL", "RR", "SL", "SR")
+            if channels == 8 else ("FL", "FR")
+        )
+        for channel in channel_names:
+            source = f"{self.OUTPUT_NAME}:output_{channel}"
+            target = f"{target_sink}:playback_{channel}"
+            try:
+                result = subprocess.run(
+                    ["pw-link", "-d", source, target],
+                    capture_output=True,
+                    text=True,
+                    timeout=4.0,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                print("[CyberDaemon EQ] Could not disconnect old route:", exc)
+                return False
+
+            # pw-link can report an absent link as an error; verify the graph
+            # instead of trusting the exit status.
+            try:
+                listing = subprocess.run(
+                    ["pw-link", "-l"],
+                    capture_output=True,
+                    text=True,
+                    timeout=4.0,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                print("[CyberDaemon EQ] Could not verify old route removal:", exc)
+                return False
+            if listing.returncode != 0:
+                print(
+                    "[CyberDaemon EQ] Could not verify old route removal:",
+                    listing.stderr.strip(),
+                )
+                return False
+            lines = listing.stdout.splitlines()
+            still_linked = False
+            for index, line in enumerate(lines):
+                if line.strip() != target:
+                    continue
+                for linked_line in lines[index + 1:]:
+                    entry = linked_line.strip()
+                    if not entry.startswith("|<-"):
+                        break
+                    if entry == f"|<- {source}":
+                        still_linked = True
+                        break
+                if still_linked:
+                    break
+            if still_linked:
+                print(
+                    f"[CyberDaemon EQ] Old route is still linked: {source} -> {target};",
+                    result.stderr.strip() or result.stdout.strip(),
+                )
+                return False
+        return True
+
+    def _switch_output_target(
+        self,
+        target_sink: str,
+        channels: int,
+    ) -> bool:
+        """Switch downstream route without stopping or recreating the EQ node.
+
+        The new branch is connected and verified first. Only then are links to
+        the old branch removed. The application-facing EQ sink therefore
+        remains present throughout a Surround toggle.
+        """
+        old_target = self._target_sink
+        if old_target == target_sink:
+            return self._connect_output(target_sink, channels)
+
+        if not self._connect_output(target_sink, channels):
+            # A partially created new branch must not remain connected.
+            self._disconnect_output(target_sink, channels)
+            return False
+
+        if old_target and not self._disconnect_output(old_target, channels):
+            # Best-effort rollback: restore the previous route and remove the
+            # newly added one, while keeping the EQ process itself alive.
+            self._connect_output(old_target, channels)
+            self._disconnect_output(target_sink, channels)
+            return False
+
+        self._target_sink = target_sink
+        print(
+            f"[CyberDaemon EQ] Downstream route switched live: "
+            f"{old_target or '<none>'} -> {target_sink}; EQ node kept running."
+        )
+        return True
 
     def _set_default(self) -> bool:
         """
@@ -828,19 +1030,26 @@ context.modules = [
     # ================================================================
 
     def apply(
-    self,
-    bands: Iterable[float],
-) -> bool:
+        self,
+        bands: Iterable[float],
+        target_sink: str | None = None,
+        channels: int = 2,
+    ) -> bool:
         """
         Apply a complete 10-band EQ curve.
 
-        If the EQ graph is already running on the same HS80 sink,
-        update only the filter gains without rebuilding the graph.
+        CyberDaemon keeps the application-facing EQ graph at eight channels
+        while audio output is switched between the stereo downmix and HRIR
+        branches. A downstream target change is handled by live link switching
+        and never requires rebuilding the EQ node.
         """
 
         normalised = self._normalise_bands(
             bands
         )
+
+        if channels not in (2, 8):
+            raise ValueError("EQ channels must be 2 or 8.")
 
         if not self.available():
             print(
@@ -849,39 +1058,54 @@ context.modules = [
             )
             return False
 
-        target_sink = self._find_hs80_sink()
-
         if target_sink is None:
-            print(
-                "[CyberDaemon EQ] "
-                "HS80 MAX sink not found."
-            )
-            return False
+            target_sink = self._find_hs80_sink()
+
+            if target_sink is None:
+                print(
+                    "[CyberDaemon EQ] "
+                    "HS80 MAX sink not found."
+                )
+                return False
 
         # ------------------------------------------------------------
-        # LIVE UPDATE
+        # LIVE UPDATE / LIVE ROUTE SWITCH
         # ------------------------------------------------------------
-        # Keep the existing PipeWire graph alive when possible.
-        # Only the EQ gains are changed.
+        # Keep the EQ sink and process alive when the channel layout is stable.
+        # This is the critical part of seamless Surround toggling: applications
+        # remain attached to the same eight-channel EQ capture node.
         if (
             self._process is not None
             and self._process.poll() is None
-            and self._target_sink == target_sink
+            and self._channels == channels
         ):
-            if self._update_live_gains(
-                normalised
-            ):
-                return True
+            if self._state.bands != normalised:
+                if not self._update_live_gains(normalised):
+                    print(
+                        "[CyberDaemon EQ] Live EQ update failed; "
+                        "keeping the current graph and route intact."
+                    )
+                    return False
 
+            if self._target_sink != target_sink:
+                if not self._switch_output_target(target_sink, channels):
+                    print(
+                        "[CyberDaemon EQ] Live route switch failed; "
+                        "the existing EQ process was kept running."
+                    )
+                    return False
+
+            self._state = EQState(normalised)
             print(
-                "[CyberDaemon EQ] "
-                "Live update failed; rebuilding EQ graph."
+                "[CyberDaemon EQ] EQ graph kept running; "
+                f"route={self._target_sink}; channels={channels}."
             )
+            return True
 
         # ------------------------------------------------------------
-        # FULL REBUILD
+        # FULL REBUILD (initial start or actual channel-layout change only)
         # ------------------------------------------------------------
-        # Used for first start, changed sink, or failed live update.
+        # Used for first start or an actual channel-layout change.
         self._stop_process()
 
         runtime_dir = os.environ.get(
@@ -902,7 +1126,8 @@ context.modules = [
         try:
             config_path.write_text(
                 self._build_config(
-                    normalised
+                    normalised,
+                    channels=channels,
                 ),
                 encoding="utf-8",
             )
@@ -941,7 +1166,8 @@ context.modules = [
             return False
 
         if not self._connect_output(
-            target_sink
+            target_sink,
+            channels,
         ):
             self._stop_process()
             return False
@@ -955,6 +1181,7 @@ context.modules = [
         )
 
         self._target_sink = target_sink
+        self._channels = channels
 
         print(
             "[CyberDaemon EQ] "
@@ -966,56 +1193,62 @@ context.modules = [
             "[CyberDaemon EQ] "
             "Target:",
             target_sink,
+            "| Channels:",
+            channels,
         )
 
         return True
-        def apply_profile(
-            self,
-            profile,
-        ) -> bool:
-            """
-            Apply the EQ curve stored in a CyberDaemon profile.
-            """
+    def apply_profile(
+        self,
+        profile,
+    ) -> bool:
+        """
+        Apply the EQ curve stored in a CyberDaemon profile.
+        """
 
-            eq = getattr(
-                profile,
-                "eq",
+        eq = getattr(
+            profile,
+            "eq",
+            None,
+        )
+
+        bands = (
+            getattr(
+                eq,
+                "bands",
                 None,
             )
+            if eq is not None
+            else None
+        )
 
-            bands = (
-                getattr(
-                    eq,
-                    "bands",
-                    None,
-                )
-                if eq is not None
-                else None
-            )
-
-            if bands is None:
-                print(
-                    "[CyberDaemon EQ] "
-                    "Profile has no EQ bands:",
-                    getattr(
-                        profile,
-                        "name",
-                        "<unknown>",
-                    ),
-                )
-                return False
-
+        if bands is None:
             print(
                 "[CyberDaemon EQ] "
-                "Applying profile:",
+                "Profile has no EQ bands:",
                 getattr(
                     profile,
                     "name",
                     "<unknown>",
                 ),
             )
+            return False
 
-            return self.apply(bands)
+        print(
+            "[CyberDaemon EQ] "
+            "Applying profile:",
+            getattr(
+                profile,
+                "name",
+                "<unknown>",
+            ),
+        )
+
+        return self.apply(
+            bands,
+            target_sink=self._target_sink,
+            channels=self._channels or 2,
+        )
 
     def flat(self) -> bool:
         """
@@ -1023,7 +1256,9 @@ context.modules = [
         """
 
         return self.apply(
-            (0.0,) * len(EQ_FREQUENCIES)
+            (0.0,) * len(EQ_FREQUENCIES),
+            target_sink=self._target_sink,
+            channels=self._channels or 2,
         )
 
     def stop(self) -> None:

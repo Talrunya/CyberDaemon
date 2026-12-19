@@ -1,9 +1,12 @@
 from __future__ import annotations
 
 import colorsys
+import json
 import math
+import os
 import subprocess
 import time
+from pathlib import Path
 from queue import Empty, Queue
 
 import hid
@@ -12,7 +15,7 @@ from PySide6.QtCore import QThread, Signal
 
 from .hid import HS80HID
 from .receiver import HS80Receiver
-from .headset import HS80Headset
+from .headset import CMD_SLEEP, HEADSET_ENDPOINT, HS80Headset
 
 
 class HardwareWorker(QThread):
@@ -40,6 +43,14 @@ class HardwareWorker(QThread):
         self._running = True
         self._commands = Queue()
 
+        self._state_path = self._get_hardware_state_path()
+        self._hardware_state = self._load_hardware_state()
+
+        self._headset_online = bool(
+            self._hardware_state.get("headset_online", False)
+        )
+        # The persisted online state describes the last known state only.
+        # A fresh worker must probe the real hardware before reporting it.
         self._headset_online = False
         self._presence_failures = 0
         self._last_presence_check = 0.0
@@ -50,9 +61,143 @@ class HardwareWorker(QThread):
             "blue": 255,
             "brightness": 100,
             "effect": "Static",
+            "mic_muted_color": "#FF0000",
+            "mic_active_color": "#FFFFFF",
         }
+        self._microphone_muted = False
 
         self._effect_started = time.monotonic()
+
+    # =========================================================
+    # PERSISTENT HARDWARE STATE
+    # =========================================================
+
+    @staticmethod
+    def _get_hardware_state_path() -> Path:
+        """Return the persistent CyberDaemon hardware-state file path."""
+
+        config_home = os.environ.get("XDG_CONFIG_HOME")
+        if config_home:
+            base = Path(config_home)
+        else:
+            base = Path.home() / ".config"
+
+        return base / "CyberDaemon" / "hardware_state.json"
+
+    def _load_hardware_state(self) -> dict:
+        """Load persisted desired hardware state."""
+
+        default_state = {
+            "headset_online": False,
+            "auto_power_off": True,
+            "sleep_timer": 1,
+            "saved_sleep_timer": 1,
+        }
+
+        try:
+            if not self._state_path.exists():
+                return default_state.copy()
+
+            with self._state_path.open(
+                "r",
+                encoding="utf-8",
+            ) as handle:
+                data = json.load(handle)
+
+            if not isinstance(data, dict):
+                return default_state.copy()
+
+            state = default_state.copy()
+            state.update(data)
+
+            state["headset_online"] = bool(
+                state.get("headset_online", False)
+            )
+            state["auto_power_off"] = bool(
+                state.get("auto_power_off", True)
+            )
+
+            allowed_timers = (1, 5, 10, 15, 30, 60)
+
+            try:
+                active_timer = state.get("sleep_timer")
+                if active_timer is not None:
+                    active_timer = int(active_timer)
+            except (TypeError, ValueError):
+                active_timer = None
+
+            try:
+                saved_timer = int(
+                    state.get(
+                        "saved_sleep_timer",
+                        active_timer if active_timer is not None else 1,
+                    )
+                )
+            except (TypeError, ValueError):
+                saved_timer = 1
+
+            if saved_timer not in allowed_timers:
+                saved_timer = 1
+
+            if active_timer not in allowed_timers:
+                active_timer = None
+
+            state["saved_sleep_timer"] = saved_timer
+            state["sleep_timer"] = (
+                active_timer
+                if state["auto_power_off"]
+                else None
+            )
+            return state
+
+        except (
+            OSError,
+            ValueError,
+            TypeError,
+            json.JSONDecodeError,
+        ) as exc:
+            print(
+                f"[HS80 STATE] Could not load hardware state: {exc}"
+            )
+            return default_state.copy()
+
+    def _save_hardware_state(self) -> None:
+        """Persist hardware state atomically."""
+
+        try:
+            self._state_path.parent.mkdir(
+                parents=True,
+                exist_ok=True,
+            )
+
+            temp_path = self._state_path.with_suffix(".json.tmp")
+
+            with temp_path.open(
+                "w",
+                encoding="utf-8",
+            ) as handle:
+                json.dump(
+                    self._hardware_state,
+                    handle,
+                    indent=2,
+                )
+                handle.write("\n")
+
+            temp_path.replace(self._state_path)
+
+        except OSError as exc:
+            print(
+                f"[HS80 STATE] Could not save hardware state: {exc}"
+            )
+
+    def _set_persisted_headset_online(self, online: bool) -> None:
+        online = bool(online)
+
+        if self._hardware_state.get("headset_online") == online:
+            return
+
+        self._hardware_state["headset_online"] = online
+        self._save_hardware_state()
 
     # =========================================================
     # COMMAND API
@@ -78,15 +223,76 @@ class HardwareWorker(QThread):
             )
         )
 
+    def apply_mic_indicator_colors(self, muted_color, active_color):
+        """Queue per-state colors for the HS80 MAX microphone LED zone."""
+        self._commands.put((
+            "mic_colors",
+            str(muted_color),
+            str(active_color),
+        ))
+
     def set_volume(self, value):
         """Set the Linux default output volume to 0..100."""
         self._commands.put(("volume", int(value)))
     def set_sidetone(self, value):
         """Queue HS80 MAX hardware sidetone level."""
         self._commands.put(("sidetone", int(value)))
+    def set_auto_power_off(self, enabled):
+        """Queue HS80 MAX automatic power-off enable/disable."""
+
+        enabled = bool(enabled)
+        self._hardware_state["auto_power_off"] = enabled
+
+        if enabled:
+            saved_timer = self._hardware_state.get(
+                "saved_sleep_timer",
+                1,
+            )
+            if saved_timer not in (1, 5, 10, 15, 30, 60):
+                saved_timer = 1
+
+            self._hardware_state["saved_sleep_timer"] = saved_timer
+            self._hardware_state["sleep_timer"] = saved_timer
+        else:
+            current_timer = self._hardware_state.get(
+                "sleep_timer"
+            )
+            if current_timer in (1, 5, 10, 15, 30, 60):
+                self._hardware_state["saved_sleep_timer"] = (
+                    current_timer
+                )
+
+            self._hardware_state["sleep_timer"] = None
+
+        self._save_hardware_state()
+
+        # The HS80 MAX keeps an already-started sleep timer running even
+        # after auto power-off is disabled. Clear the hardware timer first
+        # so OFF really means that no shutdown timer remains active.
+        if not enabled:
+            self._commands.put(("sleep_timer_clear",))
+
+        self._commands.put(("auto_power_off", enabled))
+
     def set_sleep_timer(self, minutes):
         """Queue HS80 MAX automatic power-off timer."""
-        self._commands.put(("sleep_timer", int(minutes)))    
+
+        minutes = int(minutes)
+
+        if minutes not in (1, 5, 10, 15, 30, 60):
+            return
+
+        # Always remember the user's selected timer. It becomes
+        # the active timer only while Auto Power-Off is enabled.
+        self._hardware_state["saved_sleep_timer"] = minutes
+
+        if self._hardware_state.get("auto_power_off", True):
+            self._hardware_state["sleep_timer"] = minutes
+            self._save_hardware_state()
+            self._commands.put(("sleep_timer", minutes))
+        else:
+            self._hardware_state["sleep_timer"] = None
+            self._save_hardware_state()
     # =========================================================
     # COMMAND PROCESSING
     # =========================================================
@@ -111,13 +317,16 @@ class HardwareWorker(QThread):
                     effect,
                 ) = command
 
-                self._rgb_state = {
+                # Update only the earcup/effect values. Keep the two
+                # microphone-state colors intact when the main RGB setting
+                # is changed later from the Lighting page.
+                self._rgb_state.update({
                     "red": max(0, min(255, red)),
                     "green": max(0, min(255, green)),
                     "blue": max(0, min(255, blue)),
                     "brightness": max(0, min(100, brightness)),
                     "effect": effect,
-                }
+                })
 
                 self._effect_started = time.monotonic()
 
@@ -130,6 +339,21 @@ class HardwareWorker(QThread):
                     f"Effect={self._rgb_state['effect']}",
                 )
 
+                if self._headset_online:
+                    self._render_rgb_frame(force=True)
+
+            elif command[0] == "mic_colors":
+                muted_color = command[1].strip().upper()
+                active_color = command[2].strip().upper()
+                if self._is_valid_hex_color(muted_color):
+                    self._rgb_state["mic_muted_color"] = muted_color
+                if self._is_valid_hex_color(active_color):
+                    self._rgb_state["mic_active_color"] = active_color
+                print(
+                    "[HS80 RGB] Microphone indicators:",
+                    f"UP/MUTED={self._rgb_state['mic_muted_color']}",
+                    f"DOWN/ACTIVE={self._rgb_state['mic_active_color']}",
+                )
                 if self._headset_online:
                     self._render_rgb_frame(force=True)
 
@@ -156,12 +380,52 @@ class HardwareWorker(QThread):
                     print(
                         f"[HS80 SIDETONE] Hardware apply failed: {value}%"
                     )
+            elif command[0] == "sleep_timer_clear":
+                if self.headset is None or not self._headset_online:
+                    print(
+                        "[HS80 SLEEP] Cannot clear timer: "
+                        "headset not connected."
+                    )
+                    continue
+
+                response = self.receiver.transfer(
+                    HEADSET_ENDPOINT,
+                    CMD_SLEEP + (0).to_bytes(4, "little"),
+                )
+
+                if response is not None:
+                    print("[HS80 SLEEP] Hardware timer cleared.")
+                else:
+                    print("[HS80 SLEEP] Hardware timer clear failed.")
+
+            elif command[0] == "auto_power_off":
+                enabled = bool(command[1])
+
+                if self.headset is None or not self._headset_online:
+                    print(
+                        "[HS80 SLEEP] Cannot change auto power-off: "
+                        "headset not connected."
+                    )
+                    continue
+
+                success = self.headset.set_auto_power_off(enabled)
+
+                if success:
+                    print(
+                        "[HS80 SLEEP] Auto power-off "
+                        + ("enabled." if enabled else "disabled.")
+                    )
+                else:
+                    print(
+                        "[HS80 SLEEP] Auto power-off change failed."
+                    )
+
             elif command[0] == "sleep_timer":
                 minutes = int(command[1])
 
                 if self.headset is None or not self._headset_online:
                     print(
-                        "[HS80 SLEEP] Cannot apply: "
+                        "[HS80 SLEEP] Cannot apply timer: "
                         "headset not connected."
                     )
                     continue
@@ -170,12 +434,12 @@ class HardwareWorker(QThread):
 
                 if success:
                     print(
-                        f"[HS80 SLEEP] Auto power-off: "
+                        f"[HS80 SLEEP] Timer set to: "
                         f"{minutes} min"
                     )
                 else:
                     print(
-                        f"[HS80 SLEEP] Hardware apply failed: "
+                        f"[HS80 SLEEP] Timer apply failed: "
                         f"{minutes} min"
                     )
     # =========================================================
@@ -454,6 +718,7 @@ class HardwareWorker(QThread):
         self._presence_failures = 0
 
         print("[HS80] Headset ONLINE.")
+        self._set_persisted_headset_online(True)
         self.connection_changed.emit(True)
 
         if self.headset is not None:
@@ -470,7 +735,13 @@ class HardwareWorker(QThread):
                     include_firmware=True
                 )
 
+                if status.microphone_muted is not None:
+                    self._microphone_muted = bool(
+                        status.microphone_muted
+                    )
+
                 self.status_updated.emit(status)
+                self._render_rgb_frame(force=True)
             except Exception as exc:
                 print(
                     f"[HS80] Online status read failed: {exc}"
@@ -484,6 +755,7 @@ class HardwareWorker(QThread):
         self._presence_failures = 0
 
         print("[HS80] Headset OFFLINE.")
+        self._set_persisted_headset_online(False)
         self.connection_changed.emit(False)
 
     def _check_headset_presence(self):
@@ -518,6 +790,26 @@ class HardwareWorker(QThread):
     # =========================================================
     # RGB EFFECT ENGINE
     # =========================================================
+
+    @staticmethod
+    def _is_valid_hex_color(value):
+        if not isinstance(value, str) or len(value) != 7 or not value.startswith("#"):
+            return False
+        try:
+            int(value[1:], 16)
+            return True
+        except ValueError:
+            return False
+
+    @classmethod
+    def _hex_to_rgb(cls, value, fallback=(255, 255, 255)):
+        if not cls._is_valid_hex_color(value):
+            return fallback
+        return (
+            int(value[1:3], 16),
+            int(value[3:5], 16),
+            int(value[5:7], 16),
+        )
 
     def _render_rgb_frame(self, force=False):
         if self.headset is None or not self._headset_online:
@@ -611,11 +903,22 @@ class HardwareWorker(QThread):
             )
             return
 
+        microphone_color_hex = (
+            state["mic_muted_color"]
+            if self._microphone_muted
+            else state["mic_active_color"]
+        )
+        microphone_color = self._hex_to_rgb(
+            microphone_color_hex,
+            fallback=(red, green, blue),
+        )
+
         success = self.headset.set_rgb_static(
             red,
             green,
             blue,
             state["brightness"],
+            microphone_color=microphone_color,
         )
 
         if force or not success:
@@ -653,6 +956,7 @@ class HardwareWorker(QThread):
 
         try:
             if not self.receiver.connect():
+                self._set_persisted_headset_online(False)
                 self.connection_changed.emit(False)
                 return
 
@@ -676,6 +980,7 @@ class HardwareWorker(QThread):
                 self._set_headset_online()
             else:
                 self._headset_online = False
+                self._set_persisted_headset_online(False)
                 self.connection_changed.emit(False)
                 print("[HS80] Receiver present, headset OFF.")
 
@@ -741,6 +1046,7 @@ class HardwareWorker(QThread):
                         self.headset.status.microphone_muted = (
                             muted
                         )
+                        self._microphone_muted = bool(muted)
 
                         print(
                             "[HS80] Microphone:",
@@ -748,6 +1054,9 @@ class HardwareWorker(QThread):
                             if muted
                             else "ACTIVE",
                         )
+
+                        if self._headset_online:
+                            self._render_rgb_frame(force=True)
 
                         self.status_updated.emit(
                             self.headset.status
@@ -786,6 +1095,7 @@ class HardwareWorker(QThread):
             )
 
             self.error.emit(str(exc))
+            self._set_persisted_headset_online(False)
             self.connection_changed.emit(False)
 
         finally:

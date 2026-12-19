@@ -1,0 +1,10 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=CyberDaemon
+Comment=Control Corsair HS80 MAX Wireless
+Exec=python3 /opt/cyberdaemon/app.py
+Icon=audio-headphones
+Terminal=false
+Categories=Audio;AudioVideo;Utility;
+StartupNotify=true

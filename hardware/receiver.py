@@ -224,11 +224,21 @@ class HS80Receiver:
         report[2] = endpoint[0]
         report[3:3 + len(command)] = command
 
+        # Routine status polling is intentionally kept out of the terminal.
+        # Power-management commands remain visible so we can debug the
+        # auto-power-off feature without flooding the console.
+        power_command = (
+            endpoint == HEADSET_ENDPOINT
+            and command.startswith((bytes([0x01, 0x0D, 0x00]),
+                                    bytes([0x01, 0x0E, 0x00])))
+        )
+
         try:
-            #print(
-                #"[HS80 DEBUG] HID OUT:",
-                #report.hex(" "),
-            #)
+            if power_command:
+                print(
+                    "[HS80 POWER] HID OUT:",
+                    command.hex(" "),
+                )
 
             written = self.device.write(report)
             if written <= 0:
@@ -241,19 +251,20 @@ class HS80Receiver:
             )
 
             if not response:
-                print("[HS80 DEBUG] HID IN: <no data>")
+                if power_command:
+                    print("[HS80 POWER] HID IN: <no data>")
                 return None
 
             data = bytes(response)
 
-            #print(
-                #"[HS80 DEBUG] HID IN:",
-                #data.hex(" "),
-            #)
+            if power_command:
+                print(
+                    "[HS80 POWER] HID IN:",
+                    data.hex(" "),
+                )
 
             return data
 
         except Exception as exc:
             print(f"[HS80] HID transfer failed: {exc}")
             return None
-

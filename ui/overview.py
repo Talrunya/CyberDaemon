@@ -1287,6 +1287,37 @@ class OverviewPage(QWidget):
             )
 
         else:
+            # The USB receiver can stay connected while the headset itself
+            # is powered off. Clear all headset-specific live data so the
+            # overview never shows stale hardware values.
+            self.battery_value.setText(
+                "--%"
+            )
+            self.battery_bar.setValue(
+                0
+            )
+            self.battery_status.setText(
+                "OFFLINE"
+            )
+
+            self.mic_status.setText(
+                "●  WAITING"
+            )
+            self.mic_status.setStyleSheet(
+                f"""
+                QLabel {{
+                    color: {TEXT_SECONDARY};
+                    font-size: 27px;
+                    font-weight: 900;
+                    background: transparent;
+                }}
+                """
+            )
+
+            self.firmware_value.setText(
+                "--"
+            )
+
             self.receiver_overview.setText(
                 "●  OFFLINE"
             )

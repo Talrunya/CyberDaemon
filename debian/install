@@ -1,0 +1,6 @@
+app.py       opt/cyberdaemon/
+hardware/*.py opt/cyberdaemon/hardware/
+ui/*.py       opt/cyberdaemon/ui/
+LICENSE       opt/cyberdaemon/
+debian/cyberdaemon.desktop usr/share/applications/
+debian/70-cyberdaemon.rules usr/lib/udev/rules.d/

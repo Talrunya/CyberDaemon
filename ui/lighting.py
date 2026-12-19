@@ -2,6 +2,7 @@ from PySide6.QtCore import Qt, Signal, QRectF
 from PySide6.QtGui import QColor, QBrush, QPainter, QPen, QPainterPath
 from PySide6.QtWidgets import (
     QComboBox,
+    QColorDialog,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -168,6 +169,7 @@ class LightingPage(QWidget):
         int,
         str,
     )
+    mic_colors_apply_requested = Signal(str, str)
 
     def __init__(self, parent=None, profile_manager=None):
         super().__init__(parent)
@@ -189,6 +191,14 @@ class LightingPage(QWidget):
 
         self.current_effect = str(
             profile.rgb.effect or "Static"
+        )
+        self.current_mic_muted_color = self._valid_profile_color(
+            getattr(profile.rgb, "mic_muted_color", "#FF0000"),
+            "#FF0000",
+        )
+        self.current_mic_active_color = self._valid_profile_color(
+            getattr(profile.rgb, "mic_active_color", "#FFFFFF"),
+            "#FFFFFF",
         )
 
         self._build_ui()
@@ -248,6 +258,9 @@ class LightingPage(QWidget):
 
         self.view_stack = QStackedLayout()
         content_layout.addLayout(self.view_stack)
+        content_layout.addWidget(
+            self._create_microphone_color_controls()
+        )
 
         self.picker_page = self._create_picker_page()
         self.compact_page = self._create_compact_page()
@@ -310,6 +323,19 @@ class LightingPage(QWidget):
             QComboBox#effectCombo:hover {
                 border: 1px solid #00e5ff;
             }
+            QPushButton#micStateColorButton {
+                min-height: 32px;
+                min-width: 105px;
+                border: 1px solid #087f9c;
+                border-radius: 6px;
+                padding: 0 10px;
+                font-family: monospace;
+                font-size: 11px;
+                font-weight: 900;
+            }
+            QPushButton#micStateColorButton:hover {
+                border: 1px solid #00e5ff;
+            }
             QPushButton#presetButton, QPushButton#applyButton {
                 min-height: 34px;
                 color: #00e5ff;
@@ -332,6 +358,105 @@ class LightingPage(QWidget):
                 border: 1px solid #ff29cf;
             }
         """)
+
+    @staticmethod
+    def _valid_profile_color(value, fallback):
+        color = QColor(str(value))
+        return color.name().upper() if color.isValid() else fallback
+
+    def _create_microphone_color_controls(self):
+        """Build two profile-specific colors for the physical mic boom LED."""
+        frame = QFrame()
+        frame.setObjectName("valuePanel")
+        layout = QVBoxLayout(frame)
+        layout.setContentsMargins(12, 8, 12, 8)
+        layout.setSpacing(6)
+
+        title = QLabel("MICROPHONE // BOOM STATUS COLORS")
+        title.setObjectName("eyebrow")
+        layout.addWidget(title)
+
+        row = QHBoxLayout()
+        row.setSpacing(10)
+
+        muted_column = QVBoxLayout()
+        muted_label = QLabel("BOOM UP // MUTED")
+        muted_label.setObjectName("eyebrow")
+        self.mic_muted_color_button = QPushButton()
+        self.mic_muted_color_button.setObjectName("micStateColorButton")
+        self.mic_muted_color_button.setCursor(Qt.PointingHandCursor)
+        self.mic_muted_color_button.clicked.connect(
+            lambda: self._choose_microphone_color("muted")
+        )
+        muted_column.addWidget(muted_label)
+        muted_column.addWidget(self.mic_muted_color_button)
+
+        active_column = QVBoxLayout()
+        active_label = QLabel("BOOM DOWN // ACTIVE")
+        active_label.setObjectName("eyebrow")
+        self.mic_active_color_button = QPushButton()
+        self.mic_active_color_button.setObjectName("micStateColorButton")
+        self.mic_active_color_button.setCursor(Qt.PointingHandCursor)
+        self.mic_active_color_button.clicked.connect(
+            lambda: self._choose_microphone_color("active")
+        )
+        active_column.addWidget(active_label)
+        active_column.addWidget(self.mic_active_color_button)
+
+        row.addLayout(muted_column)
+        row.addLayout(active_column)
+        row.addStretch(1)
+        layout.addLayout(row)
+
+        self._refresh_microphone_color_buttons()
+        return frame
+
+    def _refresh_microphone_color_buttons(self):
+        for button, value in (
+            (self.mic_muted_color_button, self.current_mic_muted_color),
+            (self.mic_active_color_button, self.current_mic_active_color),
+        ):
+            color = QColor(value)
+            text_color = "#050B10" if color.lightness() > 150 else "#FFFFFF"
+            button.setText(color.name().upper())
+            button.setStyleSheet(
+                "QPushButton#micStateColorButton {"
+                f"background-color: {color.name()}; color: {text_color};"
+                "}"
+            )
+
+    def _choose_microphone_color(self, state):
+        if state == "muted":
+            current = QColor(self.current_mic_muted_color)
+            title = "Mikrofon hochgeklappt / stumm"
+        else:
+            current = QColor(self.current_mic_active_color)
+            title = "Mikrofon heruntergeklappt / aktiv"
+
+        selected = QColorDialog.getColor(
+            current,
+            self,
+            title,
+        )
+        if not selected.isValid():
+            return
+
+        value = selected.name().upper()
+        if state == "muted":
+            self.current_mic_muted_color = value
+            self.profile_manager.update_rgb(mic_muted_color=value)
+        else:
+            self.current_mic_active_color = value
+            self.profile_manager.update_rgb(mic_active_color=value)
+
+        self._refresh_microphone_color_buttons()
+        self._emit_microphone_colors()
+
+    def _emit_microphone_colors(self):
+        self.mic_colors_apply_requested.emit(
+            self.current_mic_muted_color,
+            self.current_mic_active_color,
+        )
 
     # =========================================================
     # PICKER VIEW
@@ -1252,6 +1377,14 @@ class LightingPage(QWidget):
             min(100, int(profile.rgb.brightness)),
         )
         self.current_effect = str(profile.rgb.effect or "Static")
+        self.current_mic_muted_color = self._valid_profile_color(
+            getattr(profile.rgb, "mic_muted_color", "#FF0000"),
+            "#FF0000",
+        )
+        self.current_mic_active_color = self._valid_profile_color(
+            getattr(profile.rgb, "mic_active_color", "#FFFFFF"),
+            "#FFFFFF",
+        )
 
         self.color_picker.set_color(self.current_color)
         self.brightness_slider.blockSignals(True)
@@ -1272,6 +1405,7 @@ class LightingPage(QWidget):
             self.compact_effect_combo.blockSignals(False)
         self.brightness_value.setText(f"{self.current_brightness} %")
         self._update_color_values(self.current_color)
+        self._refresh_microphone_color_buttons()
 
         # A profile switch is a real hardware change.
         # load_profile() must therefore send the newly loaded RGB state
@@ -1285,6 +1419,7 @@ class LightingPage(QWidget):
             f"Effect={self.current_effect}",
         )
         self._emit_current_lighting()
+        self._emit_microphone_colors()
 
     # =========================================================
     # PUBLIC API
@@ -1305,6 +1440,8 @@ class LightingPage(QWidget):
             "blue": self.current_color.blue(),
             "brightness": self.current_brightness,
             "effect": self.current_effect,
+            "mic_muted_color": self.current_mic_muted_color,
+            "mic_active_color": self.current_mic_active_color,
         }
 
     def set_rgb(

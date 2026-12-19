@@ -1,0 +1,23 @@
+Source: cyberdaemon
+Section: sound
+Priority: optional
+Maintainer: Frank Theismann <info@aquastudio-pro.de>
+Build-Depends: debhelper-compat (= 13)
+Standards-Version: 4.7.0
+Rules-Requires-Root: no
+
+Package: cyberdaemon
+Architecture: all
+Depends: python3 (>= 3.13),
+         python3-pyside6.qtcore,
+         python3-pyside6.qtgui,
+         python3-pyside6.qtwidgets,
+         python3-pyside6.qtsvgwidgets,
+         python3-hid,
+         pipewire-bin,
+         wireplumber,
+         pulseaudio-utils
+Description: Native control software for Corsair HS80 MAX Wireless
+ CyberDaemon provides headset control, equalizer, 7.1 surround,
+ sidetone, RGB lighting and profile management for the Corsair
+ HS80 MAX Wireless headset.

@@ -38,7 +38,67 @@ PRESETS = [
     "FPS Competition",
     "Clear Chat",
     "Bass Boost",
+    "Custom",
 ]
+
+
+# EQ curves extracted from two independent shared iCUE profile files.
+# These are our chosen CyberDaemon software presets, not verified
+# factory curves specifically for the Corsair HS80 MAX.
+EQ_PRESET_BANDS = {
+    "Pure Direct": [
+        0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0,
+    ],
+    "Movie Theater": [
+        5.4962406015037573,
+        3.69172932330827,
+        2.0676691729323271,
+        2.7894736842105239,
+        4.0526315789473664,
+        4.7744360902255636,
+        3.4661654135338349,
+        0.48872180451127889,
+        -1.4060150375939851,
+        -1.601503759398492,
+    ],
+    "FPS Competition": [
+        -0.68421052631579293,
+        0.75187969924811426,
+        6.0526315789473628,
+        7.1879699248120366,
+        5.8571428571428577,
+        4.0526315789473664,
+        4.3157894736842124,
+        -0.19548872180451049,
+        -0.27819548872180461,
+        -1.000000000000002,
+    ],
+    "Clear Chat": [
+        -0.48120300751879702,
+        -0.1954887218045194,
+        1.721804511278197,
+        0.64360902255639374,
+        2.575939849624056,
+        8.1954887218045123,
+        7.5939849624060116,
+        5.8120300751879839,
+        1.345864661654135,
+        1.075187969924823,
+    ],
+    "Bass Boost": [
+        7.1954887218045016,
+        8.6842105263157947,
+        6.2481203007518893,
+        6.2857142857142918,
+        8.0902255639097724,
+        8.1052631578947434,
+        5.4135338345864739,
+        3.699248120300759,
+        0.45112781954887282,
+        0.54135338345864881,
+    ],
+}
 
 
 class CyberFrame(QFrame):
@@ -450,7 +510,7 @@ class EqualizerPage(QWidget):
         try:
             preset = profile.eq.preset
             if preset not in PRESETS:
-                preset = "Pure Direct"
+                preset = "Custom"
 
             self.preset_combo.setCurrentText(preset)
 
@@ -500,7 +560,7 @@ class EqualizerPage(QWidget):
             # curve even if it started from a named preset.
             profile.eq.preset = "Custom"
             self.preset_combo.setCurrentText(
-                "Pure Direct"
+                "Custom"
             )
         finally:
             self.preset_combo.blockSignals(False)
@@ -516,57 +576,48 @@ class EqualizerPage(QWidget):
         if self._loading:
             return
 
-        profile = self.profile_manager.current_profile
+        # Custom is a state indicator, not a factory preset. Selecting it
+        # leaves the currently stored curve unchanged.
+        if preset == "Custom":
+            profile = self.profile_manager.current_profile
+            bands = list(profile.eq.bands[:10])
+            bands += [0.0] * (10 - len(bands))
+            self.profile_manager.update_eq(
+                preset="Custom",
+            )
+            self.profile_label.setText(
+                f"PROFILE // {self.profile_manager.current_profile.name.upper()}"
+            )
+            self.eq_changed.emit("Custom", bands)
+            return
+
+        bands = EQ_PRESET_BANDS.get(preset)
+        if bands is None:
+            return
+
+        # Keep the precise preset values in the profile and PipeWire path.
+        # The physical slider handles use integer positions, so they show
+        # the nearest whole-dB position while the labels retain precision.
+        self._loading = True
+        try:
+            for index, value in enumerate(bands):
+                self.sliders[index].setValue(int(round(value)))
+                self.value_labels[index].setText(
+                    self._format_gain(value)
+                )
+        finally:
+            self._loading = False
+
         self.profile_label.setText(
             f"PROFILE // {preset.upper()}"
         )
-
-        # We know from Corsair documentation that Pure Direct is
-        # flat. We deliberately do not invent the undocumented
-        # dB curves for the other four Corsair presets here.
-        if preset == "Pure Direct":
-            bands = [0.0] * 10
-
-            self._loading = True
-            try:
-                for index, slider in enumerate(
-                    self.sliders
-                ):
-                    slider.setValue(0)
-                    self.value_labels[index].setText(
-                        "0.0 dB"
-                    )
-            finally:
-                self._loading = False
-
-            self.profile_manager.update_eq(
-                preset="Pure Direct",
-                bands=bands,
-            )
-
-            self.eq_changed.emit(
-                "Pure Direct",
-                bands,
-            )
-            return
-
-        # Keep the currently stored curve while recording
-        # the selected named preset. This lets us preserve the
-        # user's profile data until the exact Corsair curves are
-        # reproduced instead of silently inventing values.
-        bands = [
-            float(slider.value())
-            for slider in self.sliders
-        ]
-
         self.profile_manager.update_eq(
             preset=preset,
             bands=bands,
         )
-
         self.eq_changed.emit(
             preset,
-            bands,
+            list(bands),
         )
 
     def _restore_flat(self):
@@ -611,4 +662,3 @@ class EqualizerPage(QWidget):
             return f"+{value:.1f} dB"
 
         return f"{value:.1f} dB"
-

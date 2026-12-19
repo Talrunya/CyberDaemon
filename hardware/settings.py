@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import json
 import webbrowser
+from pathlib import Path
 
 from PySide6.QtCore import QSettings, Signal, QRectF, Qt
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
@@ -194,6 +196,7 @@ class SettingsPage(QWidget):
     """CyberDaemon HS80 MAX hardware settings and firmware interface."""
 
     sleep_timer_changed = Signal(int)
+    auto_power_off_changed = Signal(bool)
 
     # These signals prepare the firmware workflow without performing
     # any firmware flashing yet. The actual updater can be attached later.
@@ -201,13 +204,13 @@ class SettingsPage(QWidget):
     firmware_update_requested = Signal(str, str)
 
     OPTIONS = {
-        0: "Disabled",
         1: "1 Minute",
         5: "5 Minutes",
         10: "10 Minutes",
         15: "15 Minutes",
         30: "30 Minutes",
         60: "1 Hour",
+        300: "5 Hours",
     }
 
     def __init__(self, parent=None):
@@ -218,7 +221,16 @@ class SettingsPage(QWidget):
             "HS80MAX",
         )
 
+        self._state_path = (
+            Path.home()
+            / ".config"
+            / "CyberDaemon"
+            / "hardware_state.json"
+        )
+
         self._loading = False
+        self._hardware_online = False
+        self._saved_sleep_timer = 15
 
         self._firmware_current = None
         self._firmware_latest = None
@@ -295,6 +307,47 @@ class SettingsPage(QWidget):
         label_layout.addWidget(label)
         label_layout.addWidget(description)
 
+        self.power_toggle = QPushButton("ON")
+        self.power_toggle.setCheckable(True)
+        self.power_toggle.setChecked(True)
+        self.power_toggle.setMinimumWidth(110)
+        self.power_toggle.setMinimumHeight(38)
+        self.power_toggle.setCursor(Qt.PointingHandCursor)
+        self.power_toggle.setStyleSheet(
+            f"""
+            QPushButton {{
+                background: #061118;
+                color: {GREEN};
+                border: 1px solid {GREEN};
+                border-radius: 5px;
+                padding: 6px 16px;
+                font-size: 12px;
+                font-weight: 900;
+                letter-spacing: 1px;
+            }}
+            QPushButton:hover {{
+                background: #0A1820;
+            }}
+            QPushButton:checked {{
+                background: #061118;
+                color: {GREEN};
+                border: 1px solid {GREEN};
+            }}
+            QPushButton:!checked {{
+                background: #061118;
+                color: {MAGENTA};
+                border: 1px solid {MAGENTA};
+            }}
+
+            QPushButton:disabled {{
+                background: #06090C;
+                color: #3B4D57;
+                border: 1px solid #1B2930;
+            }}
+            """
+        )
+        self.power_toggle.toggled.connect(self._auto_power_off_changed)
+
         self.sleep_combo = QComboBox()
 
         for minutes, text in self.OPTIONS.items():
@@ -334,6 +387,12 @@ class SettingsPage(QWidget):
                 selection-background-color: #10252D;
                 selection-color: {CYAN};
             }}
+
+            QComboBox:disabled {{
+                background: #06090C;
+                color: #3B4D57;
+                border: 1px solid #1B2930;
+            }}
             """
         )
 
@@ -344,6 +403,9 @@ class SettingsPage(QWidget):
         row.addLayout(
             label_layout,
             1,
+        )
+        row.addWidget(
+            self.power_toggle
         )
         row.addWidget(
             self.sleep_combo
@@ -701,16 +763,105 @@ class SettingsPage(QWidget):
         if value not in self.OPTIONS:
             value = 15
 
+        # Load the last selected timer. This remains the remembered
+        # timer even while Auto Power-Off is switched OFF.
+        self._saved_sleep_timer = value
+
+        try:
+            if self._state_path.exists():
+                state = json.loads(
+                    self._state_path.read_text(encoding="utf-8")
+                )
+
+                state_timer = state.get("saved_sleep_timer")
+                if state_timer in self.OPTIONS:
+                    self._saved_sleep_timer = int(state_timer)
+
+                state_enabled = state.get("auto_power_off")
+                if isinstance(state_enabled, bool):
+                    self.settings.setValue(
+                        "auto_power_off_enabled",
+                        state_enabled,
+                    )
+
+        except Exception as exc:
+            print(
+                "[CyberDaemon] Could not load hardware state:",
+                exc,
+            )
+
         index = self.sleep_combo.findData(
-            value
+            self._saved_sleep_timer
         )
 
         if index >= 0:
-            self.sleep_combo.setCurrentIndex(
-                index
-            )
+            self.sleep_combo.setCurrentIndex(index)
+
+        enabled = self.settings.value(
+            "auto_power_off_enabled",
+            True,
+            type=bool,
+        )
+
+        self.power_toggle.setChecked(bool(enabled))
+        self.power_toggle.setText(
+            "ON" if bool(enabled) else "OFF"
+        )
+        self.sleep_combo.setEnabled(bool(enabled))
 
         self._loading = False
+
+        self._save_hardware_state()
+
+    # =========================================================
+    # Hardware state persistence
+    # =========================================================
+
+    def _save_hardware_state(self) -> None:
+        """Persist the current and remembered hardware state."""
+        auto_power_off = bool(self.power_toggle.isChecked())
+
+        state = {
+            "headset_online": bool(self._hardware_online),
+            "auto_power_off": auto_power_off,
+            "sleep_timer": (
+                int(self.current_sleep_timer())
+                if auto_power_off
+                else None
+            ),
+            "saved_sleep_timer": int(self._saved_sleep_timer),
+        }
+
+        try:
+            self._state_path.parent.mkdir(
+                parents=True,
+                exist_ok=True,
+            )
+
+            temporary_path = self._state_path.with_suffix(".tmp")
+
+            temporary_path.write_text(
+                json.dumps(
+                    state,
+                    indent=2,
+                    ensure_ascii=False,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
+
+            temporary_path.replace(self._state_path)
+
+        except Exception as exc:
+            print(
+                "[CyberDaemon] Could not save hardware state:",
+                exc,
+            )
+
+    def set_hardware_online(self, online: bool) -> None:
+        """Persist the current physical headset availability."""
+        self._hardware_online = bool(online)
+        self._save_hardware_state()
 
     # =========================================================
     # Public API
@@ -722,6 +873,19 @@ class SettingsPage(QWidget):
         return int(
             self.sleep_combo.currentData()
         )
+
+    def auto_power_off_enabled(self) -> bool:
+        """Return whether automatic headset power-off is enabled."""
+
+        return bool(self.power_toggle.isChecked())
+
+    def set_hardware_available(self, available: bool) -> None:
+        """Enable power controls only while the headset is available."""
+
+        available = bool(available)
+
+        self.power_toggle.setEnabled(available)
+        self.sleep_combo.setEnabled(available)
 
     def set_firmware_versions(
         self,
@@ -807,7 +971,48 @@ class SettingsPage(QWidget):
     # Events
     # =========================================================
 
+    def _auto_power_off_changed(self, enabled: bool):
+        enabled = bool(enabled)
+        self.power_toggle.setText(
+            "ON" if enabled else "OFF"
+        )
+        self.sleep_combo.setEnabled(
+            self.power_toggle.isEnabled() and enabled
+        )
+
+        if not self.power_toggle.isEnabled():
+            return
+
+        if self._loading:
+            return
+
+        self.settings.setValue(
+            "auto_power_off_enabled",
+            enabled,
+        )
+
+        self.status_label.setText(
+            "HEADSET POWER // APPLYING"
+        )
+
+        self.auto_power_off_changed.emit(
+            enabled
+        )
+
+        if enabled:
+            # Restore the remembered timer immediately when Auto Power-Off
+            # is switched back ON.
+            self._saved_sleep_timer = self.current_sleep_timer()
+            self.sleep_timer_changed.emit(
+                self._saved_sleep_timer
+            )
+
+        self._save_hardware_state()
+
     def _sleep_timer_changed(self, index):
+        if not self.sleep_combo.isEnabled():
+            return
+
         if self._loading:
             return
 
@@ -820,6 +1025,8 @@ class SettingsPage(QWidget):
             minutes,
         )
 
+        self._saved_sleep_timer = minutes
+
         self.status_label.setText(
             "HEADSET POWER // APPLYING"
         )
@@ -827,6 +1034,8 @@ class SettingsPage(QWidget):
         self.sleep_timer_changed.emit(
             minutes
         )
+
+        self._save_hardware_state()
 
     def _firmware_check_clicked(self):
         self.firmware_check_button.setEnabled(False)
@@ -941,16 +1150,16 @@ class SettingsPage(QWidget):
         """Update the hardware application status."""
 
         if success:
-            if minutes == 0:
-                text = (
-                    "HEADSET POWER // "
-                    "AUTO POWER-OFF DISABLED"
-                )
-            else:
-                text = (
-                    "HEADSET POWER // "
-                    f"AUTO POWER-OFF {minutes} MIN"
-                )
+            state = (
+                "ON"
+                if self.auto_power_off_enabled()
+                else "OFF"
+            )
+            text = (
+                "HEADSET POWER // "
+                f"AUTO POWER-OFF {state} // "
+                f"{minutes} MIN"
+            )
 
             self.status_label.setText(
                 text

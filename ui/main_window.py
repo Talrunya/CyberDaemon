@@ -20,6 +20,7 @@ from hardware.profiles import ProfileManager
 from hardware.worker import HardwareWorker
 from hardware.pipewire_eq import PipeWireEQ
 from hardware.pipewire_surround import PipeWireSurround
+from hardware.pipewire_stereo import PipeWireStereoDownmix
 from hardware.firmware import FirmwareManager
 from hardware.sidetone import SidetonePage
 from .overview import OverviewPage
@@ -60,6 +61,7 @@ class MainWindow(QMainWindow):
         self.profile_manager = ProfileManager()
         self.pipewire_eq = PipeWireEQ()
         self.pipewire_surround = PipeWireSurround()
+        self.pipewire_stereo = PipeWireStereoDownmix()
 
         self.firmware_manager = FirmwareManager()
 
@@ -209,6 +211,15 @@ class MainWindow(QMainWindow):
             lighting_page.rgb_apply_requested.connect(
                 self._lighting_apply_requested
             )
+            mic_colors_signal = getattr(
+                lighting_page,
+                "mic_colors_apply_requested",
+                None,
+            )
+            if mic_colors_signal is not None:
+                mic_colors_signal.connect(
+                    self._microphone_colors_apply_requested
+                )
         sidetone_page = self.pages.get("Sidetone")
 
         if sidetone_page is not None:
@@ -221,6 +232,16 @@ class MainWindow(QMainWindow):
             settings_page.sleep_timer_changed.connect(
                 self.hardware_worker.set_sleep_timer
             )
+
+            auto_power_signal = getattr(
+                settings_page,
+                "auto_power_off_changed",
+                None,
+            )
+            if auto_power_signal is not None:
+                auto_power_signal.connect(
+                    self.hardware_worker.set_auto_power_off
+                )
 
             check_signal = getattr(
                 settings_page,
@@ -288,6 +309,24 @@ class MainWindow(QMainWindow):
                 "●  CONNECTED",
                 GREEN,
             )
+
+            settings_page = self.pages.get("Settings")
+            if settings_page is not None:
+                set_hardware_available = getattr(
+                    settings_page,
+                    "set_hardware_available",
+                    None,
+                )
+                if callable(set_hardware_available):
+                    set_hardware_available(True)
+                set_hardware_online = getattr(
+                    settings_page,
+                    "set_hardware_online",
+                    None,
+                )
+                if callable(set_hardware_online):
+                    set_hardware_online(True)
+
             self._restore_active_profile()
 
             # Give FirmwareManager the same live HID objects already owned
@@ -311,16 +350,45 @@ class MainWindow(QMainWindow):
 
             if settings_page is not None:
 
-                self.hardware_worker.set_sleep_timer(
-
-                    settings_page.current_sleep_timer()
-
+                auto_power_off_enabled = True
+                enabled_getter = getattr(
+                    settings_page,
+                    "auto_power_off_enabled",
+                    None,
                 )
+                if callable(enabled_getter):
+                    auto_power_off_enabled = bool(enabled_getter())
+
+                self.hardware_worker.set_auto_power_off(
+                    auto_power_off_enabled
+                )
+
+                if auto_power_off_enabled:
+                    self.hardware_worker.set_sleep_timer(
+                        settings_page.current_sleep_timer()
+                    )
         else:
             self._set_topbar_status(
                 "●  DISCONNECTED",
                 MAGENTA,
             )
+
+            settings_page = self.pages.get("Settings")
+            if settings_page is not None:
+                set_hardware_available = getattr(
+                    settings_page,
+                    "set_hardware_available",
+                    None,
+                )
+                if callable(set_hardware_available):
+                    set_hardware_available(False)
+                set_hardware_online = getattr(
+                    settings_page,
+                    "set_hardware_online",
+                    None,
+                )
+                if callable(set_hardware_online):
+                    set_hardware_online(False)
 
     # ========================================================
     # FIRMWARE
@@ -559,6 +627,23 @@ class MainWindow(QMainWindow):
             if callable(refresh):
                 refresh()
 
+    def _equalizer_changed(self, preset, bands):
+        """Apply live EQ edits using the profile's complete audio route."""
+        profile = self.profile_manager.current_profile
+        try:
+            ok = self._apply_audio_chain(profile, bands)
+            if ok:
+                print(
+                    "[CyberDaemon] Live EQ updated:",
+                    profile.name,
+                    preset,
+                    list(bands[:10]),
+                )
+            else:
+                print("[CyberDaemon] Live audio-chain update returned False.")
+        except Exception as exc:
+            print("[CyberDaemon] Live EQ update failed:", exc)
+
     def _restore_active_profile(self):
         profile = self.profile_manager.current_profile
         print(
@@ -590,53 +675,13 @@ class MainWindow(QMainWindow):
             editor = getattr(profiles_page, "_load_profile_into_editor", None)
             if callable(editor):
                 editor(profile)
-                sidetone_page = self.pages.get("Sidetone")
 
-        if sidetone_page is not None:
-            loader = getattr(
-                sidetone_page,
-                "load_profile",
-                None,
-            )
-
-            if callable(loader):
-                loader(profile)
         self._update_profile_ui()
 
-        # Apply the active profile's EQ through PipeWire.
-        # This is deliberately independent from the HS80 hardware worker:
-        # EQ is software/DSP processing, while RGB remains hardware-side.
-        eq_ok = False
-        try:
-            if self.pipewire_eq.available():
-                eq_ok = bool(
-                    self.pipewire_eq.apply(profile.eq.bands)
-                )
-                if eq_ok:
-                    print(
-                        "[CyberDaemon] EQ applied:",
-                        profile.name,
-                        list(profile.eq.bands[:10]),
-                    )
-                else:
-                    print(
-                        "[CyberDaemon] EQ apply returned False."
-                    )
-            else:
-                print(
-                    "[CyberDaemon] EQ unavailable: "
-                    "PipeWire pw-cli/pw-dump not found."
-                )
-        except Exception as exc:
-            print(
-                "[CyberDaemon] EQ apply failed:",
-                exc,
-            )
-
-        self._sync_surround(
-            profile,
-            eq_ok=eq_ok,
-        )
+        # EQ remains the permanent default sink. With Surround enabled,
+        # the complete eight-channel EQ output feeds the eight-channel
+        # Surround input; only Surround's final HRIR output is stereo.
+        self._apply_audio_chain(profile, profile.eq.bands)
 
         if apply_hardware and self.hardware_worker is not None:
             color = QColor(profile.rgb.color)
@@ -649,72 +694,127 @@ class MainWindow(QMainWindow):
                     profile.rgb.effect,
                 )
 
-    def _sync_surround(self, profile, eq_ok=True):
-        """Synchronize the PipeWire surround chain with the profile state."""
-        enabled = bool(
-            getattr(
-                getattr(profile, "surround", None),
-                "enabled",
-                False,
-            )
+    def _apply_audio_chain(self, profile, bands) -> bool:
+        """Keep the 8-channel EQ alive and switch only its downstream branch."""
+        surround_settings = getattr(profile, "surround", None)
+        surround_enabled = bool(
+            getattr(surround_settings, "enabled", False)
         )
-
-        if not enabled:
-            if self.pipewire_surround.active:
-                self.pipewire_surround.stop()
-
-            if eq_ok:
-                if not self.pipewire_eq.set_default():
-                    print(
-                        "[CyberDaemon] Could not restore EQ as default sink."
-                    )
-            return True
-
-        if not eq_ok:
-            print(
-                "[CyberDaemon] Surround not started: EQ chain is not active."
-            )
-            self.pipewire_surround.stop()
-            return False
+        lfe_gain = getattr(surround_settings, "lfe_gain", 0.0)
 
         try:
-            if self.pipewire_surround.active:
-                ok = self.pipewire_surround.ensure_target(
-                    self.pipewire_eq.NODE_NAME
-                )
-            else:
-                ok = self.pipewire_surround.start(
-                    target_sink=self.pipewire_eq.NODE_NAME
-                )
+            self.pipewire_surround.set_lfe_gain(lfe_gain)
         except Exception as exc:
-            print(
-                "[CyberDaemon] Surround apply failed:",
-                exc,
-            )
-            ok = False
+            print("[CyberDaemon] Could not set Surround LFE gain:", exc)
 
-        if ok:
-            print(
-                "[CyberDaemon] 7.1 Surround active through EQ."
-            )
-        else:
-            print(
-                "[CyberDaemon] 7.1 Surround could not be activated."
-            )
+        # Both routes use the same physical endpoint, but the EQ input/output
+        # graph itself remains eight-channel for the whole application session.
+        try:
+            physical_target = self.pipewire_surround._find_hs80_sink()
+        except Exception as exc:
+            print("[CyberDaemon] Could not find HS80 output:", exc)
+            physical_target = None
+        if not physical_target:
+            print("[CyberDaemon] HS80 MAX output not found; current audio route kept.")
+            return False
 
-        return ok
+        old_eq_target = self.pipewire_eq.target_sink
+        surround_was_active = self.pipewire_surround.active
+        stereo_was_active = self.pipewire_stereo.active
+
+        if surround_enabled:
+            # Prepare the HRIR branch first. The EQ is switched only after its
+            # eight input ports and stereo physical output have appeared.
+            try:
+                if self.pipewire_surround.active:
+                    surround_ok = self.pipewire_surround.ensure_target(physical_target)
+                else:
+                    surround_ok = self.pipewire_surround.start(physical_target)
+            except Exception as exc:
+                print("[CyberDaemon] Surround start failed:", exc)
+                surround_ok = False
+
+            if not surround_ok:
+                print("[CyberDaemon] Surround unavailable; previous route kept.")
+                return False
+
+            eq_ok = bool(
+                self.pipewire_eq.apply(
+                    bands,
+                    target_sink=self.pipewire_surround.INPUT_NAME,
+                    channels=8,
+                )
+            )
+            if not eq_ok:
+                print("[CyberDaemon] Could not switch live EQ route to Surround.")
+                # Leave the old route untouched; remove only a newly started
+                # HRIR branch if the EQ could not be connected to it.
+                if not surround_was_active and old_eq_target != self.pipewire_surround.INPUT_NAME:
+                    self.pipewire_surround.stop()
+                return False
+
+            # Once the EQ is feeding HRIR, the bypass branch is no longer needed.
+            if self.pipewire_stereo.active:
+                self.pipewire_stereo.stop()
+            print(
+                "[CyberDaemon] Audio route switched live: "
+                "EQ 8ch -> Surround 8ch -> HS80 2ch; EQ/browser stream kept running."
+            )
+            return True
+
+        # Surround OFF: prepare an eight-to-two channel downmix branch. This
+        # preserves multichannel content and avoids rebuilding the EQ sink.
+        try:
+            if self.pipewire_stereo.active:
+                stereo_ok = self.pipewire_stereo.ensure_target(physical_target)
+            else:
+                stereo_ok = self.pipewire_stereo.start(physical_target)
+        except Exception as exc:
+            print("[CyberDaemon] Stereo downmix start failed:", exc)
+            stereo_ok = False
+
+        if not stereo_ok:
+            print("[CyberDaemon] Stereo downmix unavailable; previous route kept.")
+            return False
+
+        eq_ok = bool(
+            self.pipewire_eq.apply(
+                bands,
+                target_sink=self.pipewire_stereo.INPUT_NAME,
+                channels=8,
+            )
+        )
+        if not eq_ok:
+            print("[CyberDaemon] Could not switch live EQ route to stereo downmix.")
+            # If the branch was newly created but could not be selected, remove
+            # it and leave the currently selected route intact.
+            if not stereo_was_active and old_eq_target != self.pipewire_stereo.INPUT_NAME:
+                self.pipewire_stereo.stop()
+            return False
+
+        if self.pipewire_surround.active:
+            self.pipewire_surround.stop()
+        print(
+            "[CyberDaemon] Audio route switched live: "
+            "EQ 8ch -> Stereo Downmix 8ch -> HS80 2ch; EQ/browser stream kept running."
+        )
+        return True
+
+    def _sync_surround(self, profile, eq_ok=True):
+        """Compatibility wrapper for existing callers."""
+        if not eq_ok:
+            if self.pipewire_surround.active:
+                self.pipewire_surround.stop()
+            return False
+        return self._apply_audio_chain(profile, profile.eq.bands)
 
     def _surround_changed(self, profile, enabled):
-        """Apply a live surround toggle from the Profiles page."""
+        """Apply a live Surround toggle from the Profiles page."""
         profiles_page = self.pages.get("Profiles")
-        if profiles_page is None:
-            return
-
-        if profile is None:
+        if profiles_page is None or profile is None:
             return
 
         # Editing a non-active profile only changes its saved state.
-        # Audio routing is changed when that profile becomes active.
         try:
             is_active = (
                 self.profile_manager.profiles.index(profile)
@@ -726,25 +826,37 @@ class MainWindow(QMainWindow):
         if not is_active:
             return
 
-        if enabled:
-            # Make sure the current EQ graph exists before routing
-            # the 7.1 result into it. Live EQ updates remain untouched.
-            eq_ok = bool(
-                self.pipewire_eq.available()
-                and self.pipewire_eq.apply(profile.eq.bands)
-            )
-
-            if not self._sync_surround(profile, eq_ok=eq_ok):
+        if not self._apply_audio_chain(profile, profile.eq.bands):
+            if enabled:
                 profiles_page.set_surround_enabled(
                     False,
                     save=True,
+                    profile=profile,
                 )
+
+    def _lfe_gain_changed(self, profile, gain_db):
+        """Apply the LFE bass boost through a live control; keep audio nodes intact."""
+        if profile is not self.profile_manager.current_profile:
             return
 
-        self._sync_surround(
-            profile,
-            eq_ok=True,
-        )
+        surround_settings = getattr(profile, "surround", None)
+        if not bool(getattr(surround_settings, "enabled", False)):
+            # The profile value is already saved by ProfilesPage. It will be
+            # applied when Surround is next started.
+            return
+
+        try:
+            if self.pipewire_surround.set_lfe_gain(gain_db):
+                print(
+                    f"[CyberDaemon] LFE bass boost changed live to +{float(gain_db):g} dB."
+                )
+            else:
+                print(
+                    "[CyberDaemon] LFE bass boost could not be changed live; "
+                    "the Surround filter-chain was left running."
+                )
+        except Exception as exc:
+            print("[CyberDaemon] Live LFE gain update failed:", exc)
 
     def _hardware_error(self, message):
         """Handle hardware errors."""
@@ -795,6 +907,24 @@ class MainWindow(QMainWindow):
             blue,
             brightness,
             effect,
+        )
+
+    def _microphone_colors_apply_requested(
+        self,
+        muted_color,
+        active_color,
+    ):
+        """Apply the two profile-specific microphone boom indicator colors."""
+        if self.hardware_worker is None or not self.hardware_worker.isRunning():
+            print(
+                "[CyberDaemon] Microphone RGB apply skipped: "
+                "hardware worker is not running."
+            )
+            return
+
+        self.hardware_worker.apply_mic_indicator_colors(
+            muted_color,
+            active_color,
         )
 
     def _hardware_listener_data(self, data):
@@ -1146,6 +1276,9 @@ class MainWindow(QMainWindow):
         )
         self.pages["Equalizer"] = equalizer
         self.stack.addWidget(equalizer)
+        equalizer.eq_changed.connect(
+            self._equalizer_changed
+        )
 
         # ----------------------------------------------------
         # Sidetone / Microphone / Buttons
@@ -1165,6 +1298,15 @@ class MainWindow(QMainWindow):
         settings_page = SettingsPage()
         self.pages["Settings"] = settings_page
         self.stack.addWidget(settings_page)
+
+        # Power controls are only usable while the headset is connected.
+        set_hardware_available = getattr(
+            settings_page,
+            "set_hardware_available",
+            None,
+        )
+        if callable(set_hardware_available):
+            set_hardware_available(False)
 
         
 
@@ -1191,6 +1333,9 @@ class MainWindow(QMainWindow):
         )
         profiles_page.surround_changed.connect(
             self._surround_changed
+        )
+        profiles_page.lfe_gain_changed.connect(
+            self._lfe_gain_changed
         )
 
     def _create_placeholder_page(
@@ -1352,6 +1497,14 @@ class MainWindow(QMainWindow):
             is not None
         ):
             self.hardware_worker.stop()
+
+        try:
+            self.pipewire_stereo.stop()
+        except Exception as exc:
+            print(
+                "[CyberDaemon] Stereo downmix shutdown warning:",
+                exc,
+            )
 
         try:
             self.pipewire_surround.stop()

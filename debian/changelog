@@ -1,0 +1,7 @@
+cyberdaemon (0.1.0~beta-1) unstable; urgency=medium
+
+  * Initial Debian package for CyberDaemon.
+  * Add Corsair HS80 MAX Wireless HID access.
+  * Add desktop application launcher.
+
+ -- Frank Theismann <info@aquastudio-pro.de>  Fri, 18 Dec 2026 07:00:00 +0100

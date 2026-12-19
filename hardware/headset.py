@@ -202,45 +202,51 @@ class HS80Headset:
         green: int,
         blue: int,
         brightness: int = 100,
+        microphone_color=None,
     ):
-        """
-        Set both HS80 MAX RGB zones to one static color.
+        """Set HS80 MAX earcup and microphone RGB zones independently.
 
-        OpenLinkHub uses an 8-byte color packet:
-            zone 1: R G B
-            zone 2: R G B
-            remaining bytes: 0
+        The HS80 MAX color packet contains two three-byte zones:
+            zone 1: earcup/logo RGB
+            zone 2: microphone RGB
+            bytes 6..7: reserved
 
-        The RGB command payload contains:
-            length = 8
-            data type = 12 00
-            color data = 8 bytes
+        ``microphone_color`` is an optional (R, G, B) tuple. When omitted,
+        the previous behavior is preserved and both zones use the same color.
+        The common brightness setting is applied to both zones.
         """
 
         red = max(0, min(255, int(red)))
         green = max(0, min(255, int(green)))
         blue = max(0, min(255, int(blue)))
 
-        brightness = max(0, min(100, int(brightness)))
+        if microphone_color is None:
+            mic_red, mic_green, mic_blue = red, green, blue
+        else:
+            try:
+                mic_red, mic_green, mic_blue = microphone_color
+            except (TypeError, ValueError):
+                print("[HS80 RGB] Invalid microphone color; using earcup color.")
+                mic_red, mic_green, mic_blue = red, green, blue
 
+            mic_red = max(0, min(255, int(mic_red)))
+            mic_green = max(0, min(255, int(mic_green)))
+            mic_blue = max(0, min(255, int(mic_blue)))
+
+        brightness = max(0, min(100, int(brightness)))
         scale = brightness / 100.0
 
         red = int(red * scale)
         green = int(green * scale)
         blue = int(blue * scale)
+        mic_red = int(mic_red * scale)
+        mic_green = int(mic_green * scale)
+        mic_blue = int(mic_blue * scale)
 
-        # Two RGB zones.
         color_data = bytes([
-            red,
-            green,
-            blue,
-
-            red,
-            green,
-            blue,
-
-            0x00,
-            0x00,
+            red, green, blue,
+            mic_red, mic_green, mic_blue,
+            0x00, 0x00,
         ])
 
         # OpenLinkHub:
@@ -301,59 +307,56 @@ class HS80Headset:
 
         return response is not None
 
-    def set_sleep_timer(self, minutes: int) -> bool:
-        """Set HS80 MAX automatic power-off timer."""
+    def set_auto_power_off(self, enabled: bool) -> bool:
+        """Enable or disable HS80 MAX automatic power-off."""
 
-        allowed = (0, 1, 5, 10, 15, 30, 60)
+        value = 0x01 if bool(enabled) else 0x00
 
-        minutes = int(minutes)
-
-        if minutes not in allowed:
-            print(
-                f"[HS80 SLEEP] Unsupported timer: {minutes} min"
-            )
-            return False
-
-        if minutes == 0:
-            # Disable automatic power-off.
-            response = self.receiver.transfer(
-                HEADSET_ENDPOINT,
-                CMD_SLEEP_MODE + bytes([0x00]),
-            )
-
-            if response is None:
-                print(
-                    "[HS80 SLEEP] Failed to disable "
-                    "automatic power-off."
-                )
-                return False
-
-            print(
-                "[HS80 SLEEP] Auto power-off disabled."
-            )
-
-            return True
-
-        # Enable automatic power-off.
         response = self.receiver.transfer(
             HEADSET_ENDPOINT,
-            CMD_SLEEP_MODE + bytes([0x01]),
+            bytes([
+                0x01,
+                0x0D,
+                0x00,
+                value,
+            ]),
         )
 
         if response is None:
             print(
-                "[HS80 SLEEP] Failed to enable "
+                "[HS80 SLEEP] Failed to "
+                f"{"enable" if enabled else "disable"} "
                 "automatic power-off."
             )
             return False
 
-        # HS80 MAX expects the timeout in milliseconds
-        # as uint32 little-endian.
+        print(
+            "[HS80 SLEEP] Auto power-off "
+            f"{"enabled" if enabled else "disabled"}."
+        )
+        return True
+
+    def set_sleep_timer(self, minutes: int) -> bool:
+        """Set HS80 MAX automatic power-off timeout."""
+
+        allowed = (1, 5, 10, 15, 30, 60, 300)
+        minutes = int(minutes)
+
+        if minutes not in allowed:
+            print(
+                f"[HS80 SLEEP] Unsupported timeout: {minutes} min"
+            )
+            return False
+
         milliseconds = minutes * 60 * 1000
 
         response = self.receiver.transfer(
             HEADSET_ENDPOINT,
-            CMD_SLEEP + milliseconds.to_bytes(
+            bytes([
+                0x01,
+                0x0E,
+                0x00,
+            ]) + milliseconds.to_bytes(
                 4,
                 "little",
             ),
@@ -361,16 +364,15 @@ class HS80Headset:
 
         if response is None:
             print(
-                "[HS80 SLEEP] Failed to set timer:"
-                f" {minutes} min"
+                "[HS80 SLEEP] Failed to set timeout: "
+                f"{minutes} min"
             )
             return False
 
         print(
-            "[HS80 SLEEP] Auto power-off set to:"
-            f" {minutes} min"
+            "[HS80 SLEEP] Auto power-off timeout: "
+            f"{minutes} min"
         )
-
         return True
 
     def read_status(

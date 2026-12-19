@@ -1,3 +1,4 @@
+
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import List
@@ -13,28 +14,18 @@ def _profile_file_path() -> Path:
     """
     Return the writable per-user profile store.
 
-    XDG_CONFIG_HOME is honored when set; otherwise ~/.config is used.
-    This keeps profiles outside the read-only AppImage bundle and works
-    consistently across Linux distributions.
+    Keep profiles in the same XDG config location used by the existing
+    installation: ~/.config/CyberDaemon/profiles.json (or the configured
+    XDG_CONFIG_HOME). This preserves the user's current profile database.
     """
 
-    config_home = os.environ.get(
-        "XDG_CONFIG_HOME"
-    )
-
+    config_home = os.environ.get("XDG_CONFIG_HOME")
     if config_home:
         base = Path(config_home).expanduser()
     else:
-        base = (
-            Path.home()
-            / ".config"
-        )
+        base = Path.home() / ".config"
 
-    return (
-        base
-        / APP_NAME
-        / "profiles.json"
-    )
+    return base / APP_NAME / "profiles.json"
 
 
 PROFILE_FILE = _profile_file_path()
@@ -57,6 +48,8 @@ class RGBSettings:
     effect: str = "Static"
     color: str = "#00E5FF"
     brightness: int = 100
+    mic_muted_color: str = "#FF0000"
+    mic_active_color: str = "#FFFFFF"
 
 
 @dataclass
@@ -64,6 +57,7 @@ class SurroundSettings:
     """Software profile state for virtual surround."""
 
     enabled: bool = False
+    lfe_gain: float = 0.0
 
 
 @dataclass
@@ -88,9 +82,20 @@ class Profile:
 
 
 class ProfileManager:
-    """Manage HS80 MAX profiles and persist them to profiles.json."""
+    """
+    Manage HS80 MAX software profiles.
 
-    FILE_VERSION = 2
+    current_index:
+        Index of the active profile.
+
+    selected_index:
+        Index of the profile currently selected in the UI.
+
+    Selecting a profile does not activate it. Activation is an
+    explicit operation through activate_profile().
+    """
+
+    FILE_VERSION = 5
 
     def __init__(self, profile_file=None):
         self.profile_file = (
@@ -100,7 +105,12 @@ class ProfileManager:
         )
 
         self.profiles = self._default_profiles()
+
+        # The active profile.
         self.current_index = 0
+
+        # The profile selected in the UI.
+        self.selected_index = 0
 
         self.load()
 
@@ -189,91 +199,120 @@ class ProfileManager:
         ]
 
     # ============================================================
-    # ACTIVE PROFILE
+    # INDEX HELPERS
+    # ============================================================
+
+    @staticmethod
+    def _clamp_index(index, count):
+        if count <= 0:
+            return 0
+
+        return max(
+            0,
+            min(int(index), count - 1),
+        )
+
+    def _validate_index(self, index):
+        index = int(index)
+
+        if not 0 <= index < len(self.profiles):
+            raise IndexError(
+                f"Profile index out of range: {index}"
+            )
+
+        return index
+
+    def _resolve_profile(self, profile=None):
+        """
+        Resolve a target profile.
+
+        When no profile is supplied, the active profile is used.
+        This preserves the behavior of existing callers.
+        """
+
+        if profile is None:
+            return self.current_profile
+
+        if not isinstance(profile, Profile):
+            raise TypeError(
+                "profile must be a Profile instance."
+            )
+
+        if profile not in self.profiles:
+            raise ValueError(
+                "The profile does not belong to this ProfileManager."
+            )
+
+        return profile
+
+    # ============================================================
+    # ACTIVE AND SELECTED PROFILE
     # ============================================================
 
     @property
     def current_profile(self) -> Profile:
-        if not self.profiles:
-            raise RuntimeError("No profiles available.")
+        """Return the currently active profile."""
 
-        self.current_index = max(
-            0,
-            min(
-                self.current_index,
-                len(self.profiles) - 1,
-            ),
+        if not self.profiles:
+            raise RuntimeError(
+                "No profiles available."
+            )
+
+        self.current_index = self._clamp_index(
+            self.current_index,
+            len(self.profiles),
         )
 
         return self.profiles[self.current_index]
+
+    @property
+    def active_profile(self) -> Profile:
+        """Explicit alias for current_profile."""
+
+        return self.current_profile
+
+    @property
+    def selected_profile(self) -> Profile:
+        """Return the profile currently selected in the UI."""
+
+        if not self.profiles:
+            raise RuntimeError(
+                "No profiles available."
+            )
+
+        self.selected_index = self._clamp_index(
+            self.selected_index,
+            len(self.profiles),
+        )
+
+        return self.profiles[self.selected_index]
+
+    @property
+    def active_index(self) -> int:
+        """Explicit alias for the active profile index."""
+
+        return self.current_index
 
     # ============================================================
     # LOAD / SAVE
     # ============================================================
 
-    def _migrate_legacy_profile_store(self) -> bool:
-        """
-        Migrate an existing repository-local profiles.json once.
-
-        This preserves the user's existing profiles when moving from the
-        old development layout to the writable XDG config location.
-        """
-
-        if self.profile_file.exists():
-            return False
-
-        legacy_file = (
-            Path(__file__).resolve().parent.parent
-            / "profiles"
-            / "profiles.json"
-        )
-
-        if (
-            not legacy_file.exists()
-            or legacy_file == self.profile_file
-        ):
-            return False
-
-        try:
-            self.profile_file.parent.mkdir(
-                parents=True,
-                exist_ok=True,
-            )
-            shutil.copy2(
-                legacy_file,
-                self.profile_file,
-            )
-
-            print(
-                "[CyberDaemon] Migrated profiles to: "
-                f"{self.profile_file}"
-            )
-
-            return True
-
-        except OSError as exc:
-            print(
-                "[CyberDaemon] Profile migration failed: "
-                f"{exc}"
-            )
-            return False
-
     def load(self):
-        """Load profiles from JSON.
-
-        Existing files without the newer surround field remain valid.
-        Missing surround data defaults to OFF.
         """
+        Load profiles from JSON.
 
-        self._migrate_legacy_profile_store()
+        Older files without selected_index remain valid.
+        In that case the active profile is also selected.
+        """
 
         if not self.profile_file.exists():
             self.profiles = self._default_profiles()
             self.current_index = 0
+            self.selected_index = 0
             self.save()
 
             print(
-                f"[CyberDaemon] Created profile store: "
+                "[CyberDaemon] Created profile store: "
                 f"{self.profile_file}"
             )
             return
@@ -284,6 +323,11 @@ class ProfileManager:
                 encoding="utf-8",
             ) as handle:
                 data = json.load(handle)
+
+            if not isinstance(data, dict):
+                raise ValueError(
+                    "Profile file must contain a JSON object."
+                )
 
             loaded_profiles = data.get(
                 "profiles",
@@ -297,13 +341,17 @@ class ProfileManager:
                 )
             )
 
+            loaded_selected_index = int(
+                data.get(
+                    "selected_index",
+                    loaded_index,
+                )
+            )
+
             profiles = []
 
             for raw_profile in loaded_profiles:
-                if not isinstance(
-                    raw_profile,
-                    dict,
-                ):
+                if not isinstance(raw_profile, dict):
                     continue
 
                 eq_data = raw_profile.get(
@@ -311,10 +359,7 @@ class ProfileManager:
                     {},
                 )
 
-                if not isinstance(
-                    eq_data,
-                    dict,
-                ):
+                if not isinstance(eq_data, dict):
                     eq_data = {}
 
                 rgb_data = raw_profile.get(
@@ -322,10 +367,7 @@ class ProfileManager:
                     {},
                 )
 
-                if not isinstance(
-                    rgb_data,
-                    dict,
-                ):
+                if not isinstance(rgb_data, dict):
                     rgb_data = {}
 
                 surround_data = raw_profile.get(
@@ -333,29 +375,29 @@ class ProfileManager:
                     {},
                 )
 
-                if isinstance(
-                    surround_data,
-                    bool,
-                ):
+                if isinstance(surround_data, bool):
                     surround_data = {
                         "enabled": surround_data
                     }
 
-                if not isinstance(
-                    surround_data,
-                    dict,
-                ):
+                if not isinstance(surround_data, dict):
                     surround_data = {}
+
+                try:
+                    lfe_gain = float(
+                        surround_data.get("lfe_gain", 0.0)
+                    )
+                except (TypeError, ValueError):
+                    lfe_gain = 0.0
+
+                lfe_gain = max(0.0, min(12.0, lfe_gain))
 
                 bands = eq_data.get(
                     "bands",
                     [0.0] * 10,
                 )
 
-                if not isinstance(
-                    bands,
-                    list,
-                ):
+                if not isinstance(bands, list):
                     bands = [0.0] * 10
 
                 normalized_bands = []
@@ -365,19 +407,26 @@ class ProfileManager:
                         normalized_bands.append(
                             float(value)
                         )
-                    except (
-                        TypeError,
-                        ValueError,
-                    ):
-                        normalized_bands.append(
-                            0.0
-                        )
+                    except (TypeError, ValueError):
+                        normalized_bands.append(0.0)
 
-                normalized_bands += [
-                    0.0
-                ] * (
-                    10 - len(normalized_bands)
+                normalized_bands += (
+                    [0.0] * (10 - len(normalized_bands))
                 )
+
+                try:
+                    sidetone = int(
+                        raw_profile.get("sidetone", 0)
+                    )
+                except (TypeError, ValueError):
+                    sidetone = 0
+
+                try:
+                    brightness = int(
+                        rgb_data.get("brightness", 100)
+                    )
+                except (TypeError, ValueError):
+                    brightness = 100
 
                 profile = Profile(
                     name=str(
@@ -397,15 +446,7 @@ class ProfileManager:
                     ),
                     sidetone=max(
                         0,
-                        min(
-                            100,
-                            int(
-                                raw_profile.get(
-                                    "sidetone",
-                                    0,
-                                )
-                            ),
-                        ),
+                        min(100, sidetone),
                     ),
                     rgb=RGBSettings(
                         effect=str(
@@ -422,16 +463,14 @@ class ProfileManager:
                         ),
                         brightness=max(
                             0,
-                            min(
-                                100,
-                                int(
-                                    rgb_data.get(
-                                        "brightness",
-                                        100,
-                                    )
-                                ),
-                            ),
+                            min(100, brightness),
                         ),
+                        mic_muted_color=str(
+                            rgb_data.get("mic_muted_color", "#FF0000")
+                        ).upper(),
+                        mic_active_color=str(
+                            rgb_data.get("mic_active_color", "#FFFFFF")
+                        ).upper(),
                     ),
                     surround=SurroundSettings(
                         enabled=bool(
@@ -439,7 +478,8 @@ class ProfileManager:
                                 "enabled",
                                 False,
                             )
-                        )
+                        ),
+                        lfe_gain=lfe_gain,
                     ),
                 )
 
@@ -452,12 +492,14 @@ class ProfileManager:
 
             self.profiles = profiles
 
-            self.current_index = max(
-                0,
-                min(
-                    loaded_index,
-                    len(self.profiles) - 1,
-                ),
+            self.current_index = self._clamp_index(
+                loaded_index,
+                len(self.profiles),
+            )
+
+            self.selected_index = self._clamp_index(
+                loaded_selected_index,
+                len(self.profiles),
             )
 
             print(
@@ -466,8 +508,13 @@ class ProfileManager:
             )
 
             print(
-                f"[CyberDaemon] Active profile: "
+                "[CyberDaemon] Active profile: "
                 f"{self.current_profile.name}"
+            )
+
+            print(
+                "[CyberDaemon] Selected profile: "
+                f"{self.selected_profile.name}"
             )
 
         except (
@@ -486,6 +533,7 @@ class ProfileManager:
 
             self.profiles = self._default_profiles()
             self.current_index = 0
+            self.selected_index = 0
             self.save()
 
     def save(self):
@@ -499,6 +547,7 @@ class ProfileManager:
         data = {
             "version": self.FILE_VERSION,
             "current_index": self.current_index,
+            "selected_index": self.selected_index,
             "profiles": [
                 asdict(profile)
                 for profile in self.profiles
@@ -508,9 +557,7 @@ class ProfileManager:
         fd, temp_name = tempfile.mkstemp(
             prefix=".profiles-",
             suffix=".tmp",
-            dir=str(
-                self.profile_file.parent
-            ),
+            dir=str(self.profile_file.parent),
         )
 
         try:
@@ -528,9 +575,7 @@ class ProfileManager:
 
                 handle.write("\n")
                 handle.flush()
-                os.fsync(
-                    handle.fileno()
-                )
+                os.fsync(handle.fileno())
 
             os.replace(
                 temp_name,
@@ -544,66 +589,84 @@ class ProfileManager:
                 temp_path.unlink()
 
     # ============================================================
-    # PROFILE SELECTION
+    # PROFILE SELECTION AND ACTIVATION
     # ============================================================
 
     def select_profile(self, index):
-        index = int(index)
+        """
+        Select a profile in the UI.
 
-        if not 0 <= index < len(
-            self.profiles
-        ):
-            raise IndexError(
-                f"Profile index out of range: {index}"
-            )
+        This does NOT activate the profile and does NOT change
+        the audio or hardware configuration.
+        """
+
+        index = self._validate_index(index)
+
+        self.selected_index = index
+        self.save()
+
+        profile = self.selected_profile
+
+        print(
+            "[CyberDaemon] Profile selected: "
+            f"{profile.name}"
+        )
+
+        return profile
+
+    def activate_profile(self, index):
+        """
+        Activate a profile.
+
+        Activation changes both the active and selected profile.
+        The caller is responsible for applying its settings to
+        PipeWire and the headset hardware.
+        """
+
+        index = self._validate_index(index)
 
         self.current_index = index
+        self.selected_index = index
         self.save()
 
         profile = self.current_profile
 
         print(
-            f"[CyberDaemon] Profile selected: "
+            "[CyberDaemon] Profile activated: "
             f"{profile.name}"
         )
 
         return profile
 
     def next_profile(self):
+        """Switch to the next profile, used by the headset wheel."""
+
         if not self.profiles:
             raise RuntimeError(
                 "No profiles available."
             )
 
-        self.current_index = (
+        next_index = (
             self.current_index + 1
         ) % len(self.profiles)
 
-        self.save()
-
-        profile = self.current_profile
-
-        print(
-            f"[CyberDaemon] Profile switched: "
-            f"{profile.name}"
-        )
-
-        return profile
+        return self.activate_profile(next_index)
 
     # ============================================================
     # PROFILE MANAGEMENT
     # ============================================================
 
     def add_profile(self, profile):
-        if not isinstance(
-            profile,
-            Profile,
-        ):
+        if not isinstance(profile, Profile):
             raise TypeError(
                 "profile must be a Profile instance."
             )
 
         self.profiles.append(profile)
+
+        # Adding a profile selects it but does not activate it.
+        self.selected_index = len(self.profiles) - 1
+
         self.save()
 
         return profile
@@ -613,10 +676,13 @@ class ProfileManager:
         name,
         source_profile=None,
     ):
-        """Create a new profile.
+        """
+        Create a new profile.
 
         If source_profile is supplied, make a complete copy of it.
         Otherwise use clean defaults.
+
+        The new profile is selected but NOT activated.
         """
 
         clean_name = (
@@ -630,43 +696,45 @@ class ProfileManager:
             )
 
         else:
-            if not isinstance(
-                source_profile,
-                Profile,
-            ):
+            if not isinstance(source_profile, Profile):
                 raise TypeError(
                     "source_profile must be a Profile instance."
+                )
+
+            if source_profile not in self.profiles:
+                raise ValueError(
+                    "source_profile does not belong to this ProfileManager."
                 )
 
             profile = Profile(
                 name=clean_name,
                 eq=EQSettings(
                     preset=source_profile.eq.preset,
-                    bands=list(
-                        source_profile.eq.bands
-                    ),
+                    bands=list(source_profile.eq.bands),
                 ),
                 sidetone=source_profile.sidetone,
                 rgb=RGBSettings(
                     effect=source_profile.rgb.effect,
                     color=source_profile.rgb.color,
                     brightness=source_profile.rgb.brightness,
+                    mic_muted_color=source_profile.rgb.mic_muted_color,
+                    mic_active_color=source_profile.rgb.mic_active_color,
                 ),
                 surround=SurroundSettings(
-                    enabled=source_profile.surround.enabled
+                    enabled=source_profile.surround.enabled,
+                    lfe_gain=source_profile.surround.lfe_gain,
                 ),
             )
 
         self.profiles.append(profile)
 
-        self.current_index = (
-            len(self.profiles) - 1
-        )
+        # Select the new profile without changing current_index.
+        self.selected_index = len(self.profiles) - 1
 
         self.save()
 
         print(
-            f"[CyberDaemon] Profile created: "
+            "[CyberDaemon] Profile created: "
             f"{profile.name}"
         )
 
@@ -677,14 +745,7 @@ class ProfileManager:
         index,
         name,
     ):
-        index = int(index)
-
-        if not 0 <= index < len(
-            self.profiles
-        ):
-            raise IndexError(
-                f"Profile index out of range: {index}"
-            )
+        index = self._validate_index(index)
 
         clean_name = str(name).strip()
 
@@ -693,23 +754,14 @@ class ProfileManager:
                 "Profile name cannot be empty."
             )
 
-        self.profiles[index].name = (
-            clean_name
-        )
+        self.profiles[index].name = clean_name
 
         self.save()
 
         return self.profiles[index]
 
     def delete_profile(self, index):
-        index = int(index)
-
-        if not 0 <= index < len(
-            self.profiles
-        ):
-            raise IndexError(
-                f"Profile index out of range: {index}"
-            )
+        index = self._validate_index(index)
 
         if len(self.profiles) <= 1:
             raise ValueError(
@@ -718,20 +770,40 @@ class ProfileManager:
 
         deleted = self.profiles.pop(index)
 
-        if self.current_index >= len(
-            self.profiles
-        ):
-            self.current_index = (
-                len(self.profiles) - 1
+        # Keep the active profile pointing to the same object
+        # whenever possible.
+        if index < self.current_index:
+            self.current_index -= 1
+        elif index == self.current_index:
+            self.current_index = min(
+                index,
+                len(self.profiles) - 1,
             )
 
-        elif index < self.current_index:
-            self.current_index -= 1
+        # Keep the selected profile pointing to the same object
+        # whenever possible.
+        if index < self.selected_index:
+            self.selected_index -= 1
+        elif index == self.selected_index:
+            self.selected_index = min(
+                index,
+                len(self.profiles) - 1,
+            )
+
+        self.current_index = self._clamp_index(
+            self.current_index,
+            len(self.profiles),
+        )
+
+        self.selected_index = self._clamp_index(
+            self.selected_index,
+            len(self.profiles),
+        )
 
         self.save()
 
         print(
-            f"[CyberDaemon] Profile deleted: "
+            "[CyberDaemon] Profile deleted: "
             f"{deleted.name}"
         )
 
@@ -752,132 +824,111 @@ class ProfileManager:
         sidetone=None,
         rgb=None,
         surround=None,
+        profile=None,
     ):
-        profile = self.current_profile
+        """
+        Update a profile.
+
+        When profile is omitted, the active profile is updated.
+        A specific profile can be supplied for editing an inactive
+        profile without changing the active one.
+        """
+
+        target = self._resolve_profile(profile)
 
         if name is not None:
             clean_name = str(name).strip()
 
             if clean_name:
-                profile.name = clean_name
+                target.name = clean_name
 
         if eq is not None:
-            if not isinstance(
-                eq,
-                EQSettings,
-            ):
+            if not isinstance(eq, EQSettings):
                 raise TypeError(
                     "eq must be an EQSettings instance."
                 )
 
-            profile.eq = eq
+            target.eq = eq
 
         if sidetone is not None:
-            profile.sidetone = max(
+            target.sidetone = max(
                 0,
-                min(
-                    100,
-                    int(sidetone),
-                ),
+                min(100, int(sidetone)),
             )
 
         if rgb is not None:
-            if not isinstance(
-                rgb,
-                RGBSettings,
-            ):
+            if not isinstance(rgb, RGBSettings):
                 raise TypeError(
                     "rgb must be an RGBSettings instance."
                 )
 
             rgb.brightness = max(
                 0,
-                min(
-                    100,
-                    int(rgb.brightness),
-                ),
+                min(100, int(rgb.brightness)),
             )
 
-            profile.rgb = rgb
+            target.rgb = rgb
 
         if surround is not None:
-            if isinstance(
-                surround,
-                SurroundSettings,
-            ):
-                profile.surround = surround
-
+            if isinstance(surround, SurroundSettings):
+                target.surround = surround
             else:
-                profile.surround = (
-                    SurroundSettings(
-                        enabled=bool(
-                            surround
-                        )
-                    )
+                target.surround = SurroundSettings(
+                    enabled=bool(surround)
                 )
 
         self.save()
 
-        return profile
+        return target
 
     def update_eq(
         self,
         *,
         preset=None,
         bands=None,
+        profile=None,
     ):
-        profile = self.current_profile
+        """Update EQ settings for the active or supplied profile."""
+
+        target = self._resolve_profile(profile)
 
         if preset is not None:
-            profile.eq.preset = str(
-                preset
-            )
+            target.eq.preset = str(preset)
 
         if bands is not None:
             values = []
 
-            for value in list(
-                bands
-            )[:10]:
+            for value in list(bands)[:10]:
                 try:
-                    values.append(
-                        float(value)
-                    )
-                except (
-                    TypeError,
-                    ValueError,
-                ):
-                    values.append(
-                        0.0
-                    )
+                    values.append(float(value))
+                except (TypeError, ValueError):
+                    values.append(0.0)
 
-            values += [
-                0.0
-            ] * (
-                10 - len(values)
-            )
+            values += [0.0] * (10 - len(values))
 
-            profile.eq.bands = values
+            target.eq.bands = values
 
         self.save()
 
-        return profile.eq
+        return target.eq
 
     def update_sidetone(
         self,
         value,
+        profile=None,
     ):
-        self.current_profile.sidetone = max(
+        """Update sidetone for the active or supplied profile."""
+
+        target = self._resolve_profile(profile)
+
+        target.sidetone = max(
             0,
-            min(
-                100,
-                int(value),
-            ),
+            min(100, int(value)),
         )
 
         self.save()
 
-        return self.current_profile.sidetone
+        return target.sidetone
 
     def update_rgb(
         self,
@@ -885,8 +936,14 @@ class ProfileManager:
         effect=None,
         color=None,
         brightness=None,
+        mic_muted_color=None,
+        mic_active_color=None,
+        profile=None,
     ):
-        rgb = self.current_profile.rgb
+        """Update RGB for the active or supplied profile."""
+
+        target = self._resolve_profile(profile)
+        rgb = target.rgb
 
         if effect is not None:
             rgb.effect = str(effect)
@@ -897,11 +954,14 @@ class ProfileManager:
         if brightness is not None:
             rgb.brightness = max(
                 0,
-                min(
-                    100,
-                    int(brightness),
-                ),
+                min(100, int(brightness)),
             )
+
+        if mic_muted_color is not None:
+            rgb.mic_muted_color = str(mic_muted_color).upper()
+
+        if mic_active_color is not None:
+            rgb.mic_active_color = str(mic_active_color).upper()
 
         self.save()
 
@@ -910,15 +970,34 @@ class ProfileManager:
     def update_surround(
         self,
         enabled,
+        profile=None,
     ):
-        """Update 7.1 state of the active profile and save."""
+        """Update surround for the active or supplied profile."""
 
-        self.current_profile.surround.enabled = (
-            bool(enabled)
-        )
+        target = self._resolve_profile(profile)
+
+        target.surround.enabled = bool(enabled)
 
         self.save()
 
-        return (
-            self.current_profile.surround.enabled
-        )
+        return target.surround.enabled
+
+    def update_lfe_gain(
+        self,
+        value,
+        profile=None,
+    ):
+        """Update the profile's LFE gain in the range 0 to +12 dB."""
+
+        target = self._resolve_profile(profile)
+
+        try:
+            gain = float(value)
+        except (TypeError, ValueError):
+            gain = 0.0
+
+        target.surround.lfe_gain = max(0.0, min(12.0, gain))
+
+        self.save()
+
+        return target.surround.lfe_gain

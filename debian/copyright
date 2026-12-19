@@ -1,0 +1,76 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: CyberDaemon
+Source: https://github.com/Talrunya/CyberDaemon
+
+Files: *
+Copyright: 2026 Frank Theismann
+License: CyberDaemon-Proprietary
+
+License: CyberDaemon-Proprietary
+ CYBERDAEMON – PROPRIETARY SOFTWARE LICENSE
+ .
+ Copyright (c) 2026 Frank Theismann
+ All Rights Reserved.
+ .
+ 1. OWNERSHIP
+ .
+ CyberDaemon, including its source code, application, design and
+ original project assets, is owned by Frank Theismann, unless
+ otherwise stated for individual third-party components.
+ .
+ The name "Talrunya" is used as the developer name.
+ .
+ 2. PERMITTED PRIVATE USE
+ .
+ You are granted a free, personal, non-exclusive, non-transferable
+ license to install and use CyberDaemon for private, non-commercial
+ purposes.
+ .
+ This permission does not include the right to redistribute or
+ commercially exploit the software.
+ .
+ 3. RESTRICTIONS
+ .
+ Without prior written permission from the copyright holder, you
+ may not:
+ .
+ - Sell or commercially distribute CyberDaemon.
+ - Publish, redistribute or sublicense copies of CyberDaemon.
+ - Modify, adapt or publish derivative versions of CyberDaemon.
+ - Repackage CyberDaemon as another product.
+ - Use CyberDaemon or its source code as the basis for a competing
+   commercial product.
+ - Claim ownership of CyberDaemon or its original source code.
+ .
+ 4. COMMERCIAL USE
+ .
+ Commercial use, commercial distribution, licensing to customers
+ and incorporation into commercial products require a separate
+ written agreement with the copyright holder.
+ .
+ 5. THIRD-PARTY COMPONENTS
+ .
+ Third-party libraries, dependencies and other separately licensed
+ components remain subject to their respective licenses.
+ .
+ This license does not replace or override those licenses.
+ .
+ 6. NO WARRANTY
+ .
+ CyberDaemon is provided "AS IS", without warranties of any kind,
+ to the extent permitted by applicable law.
+ .
+ 7. RESERVATION OF RIGHTS
+ .
+ All rights not expressly granted by this license are reserved
+ by the copyright holder.
+ .
+ 8. APPLICABLE LAW
+ .
+ This license is subject to applicable law. Mandatory statutory
+ rights and exceptions remain unaffected.
+ .
+ Copyright holder:
+ .
+ Frank Theismann
+ CyberDaemon

@@ -21,6 +21,7 @@ class PipeWireSurround:
         self._process: subprocess.Popen[str] | None = None
         self._config_path: Path | None = None
         self._target_sink: str | None = None
+        self._lfe_gain_db: float = 0.0
 
     @staticmethod
     def _command_available(command: str) -> bool:
@@ -42,6 +43,72 @@ class PipeWireSurround:
     @property
     def active(self) -> bool:
         return self._process is not None and self._process.poll() is None
+
+    LFE_BOOST_MAX_DB = 12.0
+    LFE_BOOST_MAX_LINEAR = 10.0 ** (LFE_BOOST_MAX_DB / 20.0)
+    LFE_CROSSOVER_HZ = 120.0
+
+    def _lfe_volume_value(self) -> float:
+        """Map the requested 0..12 dB boost to the playback-volume control 0..1."""
+        linear = 10.0 ** (self._lfe_gain_db / 20.0)
+        return max(0.0, min(1.0, linear / self.LFE_BOOST_MAX_LINEAR))
+
+    def _apply_lfe_gain_live(self) -> bool:
+        """Update the graph's two LFE gain controls without restarting PipeWire."""
+        if not self.active:
+            return False
+
+        node_id = self._node_id(self.OUTPUT_NAME)
+        if node_id is None:
+            print(
+                "[CyberDaemon Surround] LFE control node not found:",
+                self.OUTPUT_NAME,
+            )
+            return False
+
+        value = self._lfe_volume_value()
+        try:
+            result = subprocess.run(
+                [
+                    "wpctl", "set-volume", str(node_id),
+                    f"{value:.8f}", "--limit", "1.0",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=3.0,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            print("[CyberDaemon Surround] Live LFE control failed:", exc)
+            return False
+
+        if result.returncode != 0:
+            print(
+                "[CyberDaemon Surround] Live LFE control failed:",
+                result.stderr.strip() or result.stdout.strip(),
+            )
+            return False
+
+        print(
+            f"[CyberDaemon Surround] LFE bass boost: +{self._lfe_gain_db:g} dB "
+            f"(live control {value:.4f}); filter-chain kept running."
+        )
+        return True
+
+    def set_lfe_gain(self, gain_db: float) -> bool:
+        """Set LFE bass boost live; this must never rebuild the audio graph."""
+        try:
+            value = float(gain_db)
+        except (TypeError, ValueError):
+            value = 0.0
+        value = max(0.0, min(self.LFE_BOOST_MAX_DB, value))
+        self._lfe_gain_db = value
+
+        # When Surround is not running, the value is stored and applied by
+        # start() after PipeWire has created the playback node.
+        if not self.active:
+            return True
+        return self._apply_lfe_gain_live()
 
     # ================================================================
     # HRIR
@@ -186,6 +253,10 @@ class PipeWireSurround:
     def _build_config(self, hrir_path: Path) -> str:
         hrir = self._escape(str(hrir_path))
         description = self._escape(self.DESCRIPTION)
+        lfe_linear_gain = 10.0 ** (self._lfe_gain_db / 20.0)
+        lfe_playback_volume = self._lfe_volume_value()
+        crossover = self.LFE_CROSSOVER_HZ
+        lfe_max_linear = self.LFE_BOOST_MAX_LINEAR
 
         return f'''context.properties = {{
     log.level = 0
@@ -212,6 +283,11 @@ context.modules = [
                     {{ type = builtin label = copy name = copyFR }}
                     {{ type = builtin label = copy name = copyFC }}
                     {{ type = builtin label = copy name = copyLFE }}
+                    {{ type = builtin label = bq_lowpass name = lfeLowpassFL control = {{ "Freq" = {crossover:.1f} "Q" = 0.707 }} }}
+                    {{ type = builtin label = bq_lowpass name = lfeLowpassFR control = {{ "Freq" = {crossover:.1f} "Q" = 0.707 }} }}
+                    {{ type = builtin label = mixer name = lfeMix control = {{ "Gain 1" = 1.0 "Gain 2" = 0.5 "Gain 3" = 0.5 }} }}
+                    {{ type = builtin label = linear name = lfeBassGainL control = {{ "Mult" = {lfe_linear_gain:.8f} }} }}
+                    {{ type = builtin label = linear name = lfeBassGainR control = {{ "Mult" = {lfe_linear_gain:.8f} }} }}
                     {{ type = builtin label = copy name = copyRL }}
                     {{ type = builtin label = copy name = copyRR }}
                     {{ type = builtin label = copy name = copySL }}
@@ -253,8 +329,19 @@ context.modules = [
                     {{ output = "copyRR:Out" input = "convRR_R:In" }}
                     {{ output = "copyRR:Out" input = "convRR_L:In" }}
                     {{ output = "copyFC:Out" input = "convFC_R:In" }}
-                    {{ output = "copyLFE:Out" input = "convLFE_L:In" }}
-                    {{ output = "copyLFE:Out" input = "convLFE_R:In" }}
+
+                    # Create an LFE/subwoofer feed for ordinary stereo material.
+                    # Native LFE is retained; low-passed FL/FR are added mono.
+                    {{ output = "copyFL:Out" input = "lfeLowpassFL:In" }}
+                    {{ output = "copyFR:Out" input = "lfeLowpassFR:In" }}
+                    {{ output = "copyLFE:Out" input = "lfeMix:In 1" }}
+                    {{ output = "lfeLowpassFL:Out" input = "lfeMix:In 2" }}
+                    {{ output = "lfeLowpassFR:Out" input = "lfeMix:In 3" }}
+                    # Apply the same live boost to native LFE and generated stereo bass.
+                    {{ output = "lfeMix:Out" input = "lfeBassGainL:In" }}
+                    {{ output = "lfeMix:Out" input = "lfeBassGainR:In" }}
+                    {{ output = "lfeBassGainL:Out" input = "convLFE_L:In" }}
+                    {{ output = "lfeBassGainR:Out" input = "convLFE_R:In" }}
 
                     {{ output = "convFL_L:Out" input = "mixL:In 1" }}
                     {{ output = "convFL_R:Out" input = "mixR:In 1" }}
@@ -283,6 +370,14 @@ context.modules = [
                     "mixL:Out"
                     "mixR:Out"
                 ]
+
+                # The two playback stream channel volumes are mapped to the
+                # LFE gain controls, not to software output attenuation. The
+                # main stereo path remains at unity and the graph is not rebuilt.
+                playback.volumes = [
+                    {{ control = "lfeBassGainL:Mult" min = 0.0 max = {lfe_max_linear:.8f} scale = linear }}
+                    {{ control = "lfeBassGainR:Mult" min = 0.0 max = {lfe_max_linear:.8f} scale = linear }}
+                ]
             }}
 
             capture.props = {{
@@ -297,6 +392,8 @@ context.modules = [
                 node.name = "{self.OUTPUT_NAME}"
                 node.description = "{description} Output"
                 node.passive = true
+                node.autoconnect = false
+                node.volume = {lfe_playback_volume:.8f}
                 audio.channels = 2
                 audio.position = [ FL FR ]
             }}
@@ -309,57 +406,141 @@ context.modules = [
     # ROUTING
     # ================================================================
 
-    def _connect_output(self, target: str) -> bool:
-        """Connect stereo output to a dynamically supplied target node."""
+    @staticmethod
+    def _port_link_exists(source_port: str, target_port: str) -> bool | None:
+        """Return True/False for an exact port link, None if inspection fails."""
         try:
             result = subprocess.run(
-                [
-                    "pw-cli",
-                    "create-link",
-                    self.OUTPUT_NAME,
-                    "*",
-                    target,
-                    "*",
-                ],
+                ["pw-link", "-l"],
                 capture_output=True,
                 text=True,
                 timeout=5.0,
                 check=False,
             )
         except (OSError, subprocess.SubprocessError) as exc:
-            print("[CyberDaemon Surround] create-link failed:", exc)
-            return False
+            print("[CyberDaemon Surround] Could not inspect existing links:", exc)
+            return None
 
         if result.returncode != 0:
-            error = result.stderr.strip() or result.stdout.strip()
-            if "exist" not in error.lower() and "already" not in error.lower():
-                print("[CyberDaemon Surround] Link failed:", error)
+            print(
+                "[CyberDaemon Surround] Link inspection failed:",
+                result.stderr.strip() or result.stdout.strip(),
+            )
+            return None
+
+        lines = result.stdout.splitlines()
+        for index, line in enumerate(lines):
+            if line.strip() != target_port:
+                continue
+            for linked_line in lines[index + 1:]:
+                stripped = linked_line.strip()
+                if not stripped.startswith("|<-"):
+                    break
+                if stripped == f"|<- {source_port}":
+                    return True
+        return False
+
+    def _connect_output(self, target: str) -> bool:
+        """Connect both stereo outputs, accepting only verified existing links."""
+        required = (
+            (f"{self.OUTPUT_NAME}:output_FL", f"{target}:playback_FL"),
+            (f"{self.OUTPUT_NAME}:output_FR", f"{target}:playback_FR"),
+        )
+
+        # Wait for PipeWire to publish the required ports.
+        deadline = time.monotonic() + 2.0
+        missing = []
+        while time.monotonic() < deadline:
+            try:
+                outputs = subprocess.run(
+                    ["pw-link", "-o"], capture_output=True, text=True,
+                    timeout=3.0, check=False,
+                )
+                inputs = subprocess.run(
+                    ["pw-link", "-i"], capture_output=True, text=True,
+                    timeout=3.0, check=False,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                print("[CyberDaemon Surround] Port discovery failed:", exc)
                 return False
 
-        return True
-
-    def _set_default(self) -> bool:
-        node_id = self._node_id(self.INPUT_NAME)
-        if node_id is None:
-            print("[CyberDaemon Surround] Surround input node ID not found.")
-            return False
-
-        try:
-            result = subprocess.run(
-                ["wpctl", "set-default", str(node_id)],
-                capture_output=True,
-                text=True,
-                timeout=3.0,
-                check=False,
+            if outputs.returncode == 0 and inputs.returncode == 0:
+                output_ports = set(outputs.stdout.splitlines())
+                input_ports = set(inputs.stdout.splitlines())
+                missing = [
+                    port
+                    for source_port, target_port in required
+                    for port, available in (
+                        (source_port, output_ports),
+                        (target_port, input_ports),
+                    )
+                    if port not in available
+                ]
+                if not missing:
+                    break
+            time.sleep(0.1)
+        else:
+            print(
+                "[CyberDaemon Surround] Required ports not found:",
+                ", ".join(missing) if missing else "pw-link could not list ports",
             )
-        except (OSError, subprocess.SubprocessError) as exc:
-            print("[CyberDaemon Surround] set-default failed:", exc)
+            source_id = self._node_id(self.OUTPUT_NAME)
+            target_id = self._node_id(target)
+            if source_id is not None and target_id is not None:
+                self._print_node_ports(source_id, target_id)
             return False
 
-        if result.returncode != 0:
-            print("[CyberDaemon Surround] set-default failed:", result.stderr.strip())
-            return False
+        for source_port, target_port in required:
+            exists = self._port_link_exists(source_port, target_port)
+            if exists is None:
+                return False
+            if exists:
+                continue
 
+            try:
+                result = subprocess.run(
+                    ["pw-link", source_port, target_port],
+                    capture_output=True,
+                    text=True,
+                    timeout=5.0,
+                    check=False,
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                print(
+                    f"[CyberDaemon Surround] Link creation failed: "
+                    f"{source_port} -> {target_port}: {exc}"
+                )
+                return False
+
+            # A duplicate-link message is accepted only after exact verification.
+            verify_deadline = time.monotonic() + 2.0
+            verified = False
+            while time.monotonic() < verify_deadline:
+                exists = self._port_link_exists(source_port, target_port)
+                if exists is None:
+                    return False
+                if exists:
+                    verified = True
+                    break
+                time.sleep(0.1)
+
+            if not verified:
+                error = result.stderr.strip() or result.stdout.strip()
+                print(
+                    f"[CyberDaemon Surround] Link verification failed: "
+                    f"{source_port} -> {target_port}; "
+                    f"returncode={result.returncode}; error={error!r}"
+                )
+                source_id = self._node_id(self.OUTPUT_NAME)
+                target_id = self._node_id(target)
+                if source_id is not None and target_id is not None:
+                    self._print_node_ports(source_id, target_id)
+                return False
+
+        print(
+            "[CyberDaemon Surround] Verified links:",
+            "; ".join(f"{source} -> {dest}" for source, dest in required),
+        )
         return True
 
     def ensure_target(self, target: str) -> bool:
@@ -371,7 +552,7 @@ context.modules = [
             return False
 
         self._target_sink = target
-        return self._set_default()
+        return True
 
     # ================================================================
     # START / STOP
@@ -479,10 +660,17 @@ context.modules = [
 
         self._target_sink = target_sink
 
-        if not self._set_default():
-            self.stop()
-            return False
+        # Apply the saved slider value after the playback stream exists. This
+        # updates the graph's control ports through playback.volumes; no node
+        # or link is destroyed/recreated.
+        if not self._apply_lfe_gain_live():
+            print(
+                "[CyberDaemon Surround] Warning: LFE boost control could not be "
+                "updated live; Surround audio remains active."
+            )
 
+        # The surround input is a downstream processing stage, not the
+        # application default sink. MainWindow keeps the EQ input as default.
         print("[CyberDaemon Surround] 7.1 active ->", target_sink)
         return True
 
