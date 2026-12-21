@@ -4,7 +4,9 @@ from pathlib import Path
 from typing import List
 import json
 import os
+import shutil
 import tempfile
+from datetime import datetime
 
 
 APP_NAME = "CyberDaemon"
@@ -80,6 +82,14 @@ class Profile:
         default_factory=SurroundSettings
     )
 
+    # Slider position: 0..100 %, mapped by the audio worker to 0..+10 dB.
+    # Stored per profile so each profile restores its own microphone level.
+    microphone_boost_percent: int = 0
+
+    # Stable ID of the microphone feedback sound pack selected for this profile.
+    # The sound library resolves this ID to its active/muted audio pair.
+    sound_id: str = "builtin:cyberdaemon_synth"
+
 
 class ProfileManager:
     """
@@ -95,7 +105,7 @@ class ProfileManager:
     explicit operation through activate_profile().
     """
 
-    FILE_VERSION = 5
+    FILE_VERSION = 7
 
     def __init__(self, profile_file=None):
         self.profile_file = (
@@ -428,6 +438,21 @@ class ProfileManager:
                 except (TypeError, ValueError):
                     brightness = 100
 
+                try:
+                    microphone_boost_percent = int(
+                        raw_profile.get("microphone_boost_percent", 0)
+                    )
+                except (TypeError, ValueError):
+                    microphone_boost_percent = 0
+
+                sound_id = raw_profile.get(
+                    "sound_id",
+                    "builtin:cyberdaemon_synth",
+                )
+                if not isinstance(sound_id, str) or not sound_id.strip():
+                    sound_id = "builtin:cyberdaemon_synth"
+                sound_id = sound_id.strip()
+
                 profile = Profile(
                     name=str(
                         raw_profile.get(
@@ -481,6 +506,11 @@ class ProfileManager:
                         ),
                         lfe_gain=lfe_gain,
                     ),
+                    microphone_boost_percent=max(
+                        0,
+                        min(100, microphone_boost_percent),
+                    ),
+                    sound_id=sound_id,
                 )
 
                 profiles.append(profile)
@@ -527,17 +557,78 @@ class ProfileManager:
                 f"[CyberDaemon] Profile load failed: {exc}"
             )
 
+            # Never replace a profile file that could not be loaded unless
+            # a separate copy of the original file was created successfully.
+            backup_path = self._backup_unreadable_profile_file()
+
+            if backup_path is None:
+                print(
+                    "[CyberDaemon] WARNING: The existing profile file "
+                    "could not be backed up. It has been left untouched."
+                )
+                print(
+                    "[CyberDaemon] Default profiles are available in "
+                    "memory only; profile changes cannot safely be saved "
+                    "until the profile file problem is resolved."
+                )
+                self.profiles = self._default_profiles()
+                self.current_index = 0
+                self.selected_index = 0
+                self._profile_store_write_blocked = True
+                return
+
             print(
-                "[CyberDaemon] Recreating default profiles."
+                "[CyberDaemon] Original profile file backed up to: "
+                f"{backup_path}"
+            )
+            print(
+                "[CyberDaemon] Loading default profiles after the "
+                "backup was created."
             )
 
             self.profiles = self._default_profiles()
             self.current_index = 0
             self.selected_index = 0
+            self._profile_store_write_blocked = False
             self.save()
+
+    def _backup_unreadable_profile_file(self):
+        """Create a unique backup before replacing an unreadable profile file."""
+
+        if not self.profile_file.exists():
+            return None
+
+        timestamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        base_name = f"{self.profile_file.stem}.corrupt-{timestamp}"
+        suffix = self.profile_file.suffix or ".json"
+        backup_path = self.profile_file.with_name(base_name + suffix)
+
+        counter = 1
+        while backup_path.exists():
+            backup_path = self.profile_file.with_name(
+                f"{base_name}-{counter}{suffix}"
+            )
+            counter += 1
+
+        try:
+            shutil.copy2(self.profile_file, backup_path)
+        except OSError as exc:
+            print(
+                "[CyberDaemon] Failed to back up unreadable profile file: "
+                f"{exc}"
+            )
+            return None
+
+        return backup_path
 
     def save(self):
         """Atomically persist all profiles."""
+
+        if getattr(self, "_profile_store_write_blocked", False):
+            raise RuntimeError(
+                "Profile saving is blocked because the existing profile "
+                "file could not be backed up safely."
+            )
 
         self.profile_file.parent.mkdir(
             parents=True,
@@ -724,6 +815,10 @@ class ProfileManager:
                     enabled=source_profile.surround.enabled,
                     lfe_gain=source_profile.surround.lfe_gain,
                 ),
+                microphone_boost_percent=(
+                    source_profile.microphone_boost_percent
+                ),
+                sound_id=source_profile.sound_id,
             )
 
         self.profiles.append(profile)
@@ -824,6 +919,8 @@ class ProfileManager:
         sidetone=None,
         rgb=None,
         surround=None,
+        microphone_boost_percent=None,
+        sound_id=None,
         profile=None,
     ):
         """
@@ -877,6 +974,18 @@ class ProfileManager:
                     enabled=bool(surround)
                 )
 
+        if microphone_boost_percent is not None:
+            target.microphone_boost_percent = max(
+                0,
+                min(100, int(microphone_boost_percent)),
+            )
+
+        if sound_id is not None:
+            clean_sound_id = str(sound_id).strip()
+            if not clean_sound_id:
+                raise ValueError("sound_id cannot be empty.")
+            target.sound_id = clean_sound_id
+
         self.save()
 
         return target
@@ -929,6 +1038,44 @@ class ProfileManager:
         self.save()
 
         return target.sidetone
+
+    def update_sound(
+        self,
+        sound_id,
+        profile=None,
+    ):
+        """Store the selected sound-library ID for the active or supplied profile."""
+
+        target = self._resolve_profile(profile)
+        clean_sound_id = str(sound_id).strip()
+
+        if not clean_sound_id:
+            raise ValueError("sound_id cannot be empty.")
+
+        target.sound_id = clean_sound_id
+        self.save()
+
+        return target.sound_id
+
+    def update_microphone_boost(
+        self,
+        value,
+        profile=None,
+    ):
+        """Update per-profile microphone boost slider position (0..100%)."""
+
+        target = self._resolve_profile(profile)
+
+        try:
+            percent = int(value)
+        except (TypeError, ValueError):
+            percent = 0
+
+        target.microphone_boost_percent = max(0, min(100, percent))
+
+        self.save()
+
+        return target.microphone_boost_percent
 
     def update_rgb(
         self,

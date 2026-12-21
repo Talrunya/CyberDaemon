@@ -1,0 +1,27 @@
+_cyberdaemon_reload_udev() {
+    if command -v udevadm >/dev/null 2>&1; then
+        udevadm control --reload-rules >/dev/null 2>&1 || true
+    fi
+}
+
+post_install() {
+    _cyberdaemon_reload_udev
+    cat <<'MSG'
+CyberDaemon was installed.
+Reconnect the HS80 MAX receiver (or reconnect it after logging in) so the
+updated udev access rule is applied to the device.
+Your profiles and custom sounds under ~/.config/CyberDaemon are not modified.
+MSG
+}
+
+post_upgrade() {
+    _cyberdaemon_reload_udev
+    cat <<'MSG'
+CyberDaemon was upgraded.
+Your profiles and custom sounds under ~/.config/CyberDaemon are preserved.
+MSG
+}
+
+post_remove() {
+    _cyberdaemon_reload_udev
+}

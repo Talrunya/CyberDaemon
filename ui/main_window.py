@@ -1,4 +1,6 @@
 from PySide6.QtCore import Qt, QSize, QTimer
+import shutil
+import subprocess
 from PySide6.QtGui import QColor
 from PySide6.QtGui import QIcon, QPixmap
 from PySide6.QtSvgWidgets import QSvgWidget
@@ -17,6 +19,7 @@ from PySide6.QtWidgets import (
 )
 
 from hardware.profiles import ProfileManager
+from hardware.sound_library import SoundLibrary
 from hardware.worker import HardwareWorker
 from hardware.pipewire_eq import PipeWireEQ
 from hardware.pipewire_surround import PipeWireSurround
@@ -28,6 +31,7 @@ from .cyberdaemon_logo import asset
 from .lighting import LightingPage
 from .equalizer import EqualizerPage
 from .profiles_page import ProfilesPage
+from .sounds_page import SoundsPage
 from hardware.sidetone import SidetonePage
 from hardware.settings import SettingsPage
 from .theme import (
@@ -59,6 +63,9 @@ class MainWindow(QMainWindow):
 
         self.hardware_worker = None
         self.profile_manager = ProfileManager()
+        self.sound_library = SoundLibrary()
+        self._last_microphone_muted = None
+        self._sound_feedback_process = None
         self.pipewire_eq = PipeWireEQ()
         self.pipewire_surround = PipeWireSurround()
         self.pipewire_stereo = PipeWireStereoDownmix()
@@ -79,6 +86,17 @@ class MainWindow(QMainWindow):
         self._build_ui()
         self._start_hardware_worker()
         self._show_page("Overview")
+
+        # Keep the Overview audio cards synchronized with the real
+        # active profile and PipeWire processing state.
+        self._audio_overview_timer = QTimer(self)
+        self._audio_overview_timer.setInterval(1000)
+        self._audio_overview_timer.timeout.connect(
+            self._update_audio_overview
+        )
+        self._audio_overview_timer.start()
+        self._update_audio_overview()
+        self._update_auto_shutdown_overview()
 
         # Show the officially documented HS80 MAX receiver target immediately.
         settings_page = self.pages.get("Settings")
@@ -220,17 +238,62 @@ class MainWindow(QMainWindow):
                 mic_colors_signal.connect(
                     self._microphone_colors_apply_requested
                 )
+
+        # RGB edits made on the Profiles page must update the Lighting page
+        # and the headset immediately. Both pages share the same ProfileManager,
+        # but their widgets keep separate display state unless synchronized.
+        profiles_page = self.pages.get("Profiles")
+        if profiles_page is not None:
+            profile_lighting_signal = getattr(
+                profiles_page,
+                "lighting_apply_requested",
+                None,
+            )
+            if profile_lighting_signal is not None:
+                profile_lighting_signal.connect(
+                    self._profile_lighting_apply_requested
+                )
+
         sidetone_page = self.pages.get("Sidetone")
 
         if sidetone_page is not None:
             sidetone_page.sidetone_apply_requested.connect(
                 self.hardware_worker.set_sidetone
             )
+
+            # The microphone boost is a global PipeWire input setting, not a
+            # per-profile hardware control. Restore its saved value in the UI
+            # without emitting a new command, then connect future slider edits.
+            microphone_boost_signal = getattr(
+                sidetone_page,
+                "microphone_boost_apply_requested",
+                None,
+            )
+            if microphone_boost_signal is not None:
+                microphone_boost_signal.connect(
+                    self.hardware_worker.set_microphone_boost
+                )
+
+            boost_value_setter = getattr(
+                sidetone_page,
+                "set_microphone_boost_value",
+                None,
+            )
+            boost_value_getter = getattr(
+                self.hardware_worker,
+                "get_microphone_boost",
+                None,
+            )
+            if callable(boost_value_setter) and callable(boost_value_getter):
+                boost_value_setter(boost_value_getter())
         settings_page = self.pages.get("Settings")
 
         if settings_page is not None:
             settings_page.sleep_timer_changed.connect(
                 self.hardware_worker.set_sleep_timer
+            )
+            settings_page.sleep_timer_changed.connect(
+                lambda *_: self._update_auto_shutdown_overview()
             )
 
             auto_power_signal = getattr(
@@ -241,6 +304,9 @@ class MainWindow(QMainWindow):
             if auto_power_signal is not None:
                 auto_power_signal.connect(
                     self.hardware_worker.set_auto_power_off
+                )
+                auto_power_signal.connect(
+                    lambda *_: self._update_auto_shutdown_overview()
                 )
 
             check_signal = getattr(
@@ -368,6 +434,9 @@ class MainWindow(QMainWindow):
                         settings_page.current_sleep_timer()
                     )
         else:
+            # Ignore a new initial-state report after reconnect; it is not a
+            # user-operated boom-arm transition and should not play feedback.
+            self._last_microphone_muted = None
             self._set_topbar_status(
                 "●  DISCONNECTED",
                 MAGENTA,
@@ -395,64 +464,44 @@ class MainWindow(QMainWindow):
     # ========================================================
 
     def _read_firmware_versions_live(self):
-        """Read both firmware sources through the existing worker handles."""
+        """Read both firmware versions through the existing Bragi receiver handle."""
 
-        headset = (
-            getattr(
-                self.hardware_worker,
-                "headset",
-                None,
-            )
-        )
-        receiver = (
-            getattr(
-                self.hardware_worker,
-                "receiver",
-                None,
-            )
-        )
+        headset = getattr(self.hardware_worker, "headset", None)
+        receiver = getattr(self.hardware_worker, "receiver", None)
 
         self.firmware_manager.headset = headset
         self.firmware_manager.receiver = receiver
 
-        headset_version = None
-        receiver_version = None
+        # FirmwareManager owns the confirmed Bragi parsing and child routing:
+        # headset = child 1, wireless receiver = child 0.
+        versions = self.firmware_manager.read_current_versions()
 
-        if headset is not None:
-            try:
-                headset_version = headset.get_firmware()
-            except Exception as exc:
-                print(
-                    "[CyberDaemon Firmware] Headset read failed:",
-                    exc,
-                )
+        headset_version = versions.get("headset")
+        receiver_version = versions.get("receiver")
 
-        if receiver is not None:
-            try:
-                response = receiver.read_firmware()
-                print(
-                    "[CyberDaemon Firmware] RECEIVER RAW:",
-                    (
-                        response.hex(" ")
-                        if response
-                        else "<no data>"
-                    ),
-                )
-                receiver_version = (
-                    self.firmware_manager._parse_receiver_response(
-                        response
-                    )
-                )
-            except Exception as exc:
-                print(
-                    "[CyberDaemon Firmware] Receiver read failed:",
-                    exc,
-                )
+        if headset_version:
+            print(
+                "[CyberDaemon Firmware] Headset firmware:",
+                headset_version,
+            )
+        else:
+            print(
+                "[CyberDaemon Firmware] Headset read failed:",
+                self.firmware_manager.headset_info.error,
+            )
 
-        return (
-            headset_version,
-            receiver_version,
-        )
+        if receiver_version:
+            print(
+                "[CyberDaemon Firmware] Receiver firmware:",
+                receiver_version,
+            )
+        else:
+            print(
+                "[CyberDaemon Firmware] Receiver read failed:",
+                self.firmware_manager.receiver_info.error,
+            )
+
+        return headset_version, receiver_version
 
     def _update_firmware_current_from_hardware(self):
         """Use the firmware value already read by HardwareWorker."""
@@ -627,6 +676,134 @@ class MainWindow(QMainWindow):
             if callable(refresh):
                 refresh()
 
+    def _update_auto_shutdown_overview(self):
+        """Keep the Overview auto-shutdown value synchronized with Settings."""
+        overview = self.pages.get("Overview")
+        settings_page = self.pages.get("Settings")
+        if overview is None or settings_page is None:
+            return
+
+        setter = getattr(
+            overview,
+            "set_auto_shutdown_status",
+            None,
+        )
+        enabled_getter = getattr(
+            settings_page,
+            "auto_power_off_enabled",
+            None,
+        )
+        timer_getter = getattr(
+            settings_page,
+            "current_sleep_timer",
+            None,
+        )
+
+        if not callable(setter) or not callable(enabled_getter):
+            return
+
+        try:
+            enabled = bool(enabled_getter())
+            minutes = timer_getter() if enabled and callable(timer_getter) else None
+            setter(enabled, minutes)
+        except Exception as exc:
+            print(
+                "[CyberDaemon] Could not update Auto-Shutdown Overview:",
+                exc,
+            )
+
+    def _update_audio_overview(self):
+        """Refresh Overview cards from the active profile and live PipeWire state."""
+        overview = self.pages.get("Overview")
+        if overview is None:
+            return
+
+        chain_setter = getattr(
+            overview,
+            "set_audio_chain_status",
+            None,
+        )
+        config_setter = getattr(
+            overview,
+            "set_audio_configuration",
+            None,
+        )
+        if not callable(chain_setter) or not callable(config_setter):
+            return
+
+        try:
+            profile = self.profile_manager.current_profile
+        except Exception as exc:
+            print("[CyberDaemon] Could not read active profile for Overview:", exc)
+            return
+
+        # EQ is considered active only while its managed PipeWire process
+        # is running and a successful target sink has been selected.
+        eq_process = getattr(self.pipewire_eq, "_process", None)
+        eq_running = (
+            eq_process is not None
+            and eq_process.poll() is None
+            and bool(self.pipewire_eq.target_sink)
+        )
+
+        surround_running = bool(self.pipewire_surround.active)
+        stereo_running = bool(self.pipewire_stereo.active)
+
+        surround_settings = getattr(profile, "surround", None)
+        surround_requested = bool(
+            getattr(surround_settings, "enabled", False)
+        )
+
+        if surround_running and surround_requested:
+            surround_status = "ON"
+        elif not surround_requested and not surround_running:
+            surround_status = "OFF"
+        else:
+            surround_status = "UNAVAILABLE"
+
+        try:
+            hrir_path = self.pipewire_surround._find_hrir()
+            hrir_available = hrir_path is not None and hrir_path.is_file()
+        except Exception as exc:
+            print("[CyberDaemon] Could not verify HRIR file for Overview:", exc)
+            hrir_available = False
+
+        if surround_running and hrir_available:
+            hrir_status = "LOADED"
+        elif hrir_available:
+            hrir_status = "READY"
+        else:
+            hrir_status = "NOT FOUND"
+
+        dsp_active = eq_running and (
+            (surround_running and surround_requested)
+            or stereo_running
+        )
+
+        chain_setter(
+            equalizer="ACTIVE" if eq_running else "INACTIVE",
+            surround=surround_status,
+            hrir=hrir_status,
+            pipewire_dsp="ACTIVE" if dsp_active else "INACTIVE",
+        )
+
+        lfe_gain = getattr(surround_settings, "lfe_gain", 0.0)
+        try:
+            lfe_text = f"+{float(lfe_gain):g} dB"
+        except (TypeError, ValueError):
+            lfe_text = "NOT VERIFIED"
+
+        try:
+            sidetone = f"{int(profile.sidetone)} %"
+        except (AttributeError, TypeError, ValueError):
+            sidetone = "NOT VERIFIED"
+
+        config_setter(
+            active_profile=str(getattr(profile, "name", "NOT VERIFIED")),
+            lfe_bass=lfe_text,
+            sidetone=sidetone,
+        )
+
     def _equalizer_changed(self, preset, bands):
         """Apply live EQ edits using the profile's complete audio route."""
         profile = self.profile_manager.current_profile
@@ -677,6 +854,26 @@ class MainWindow(QMainWindow):
                 editor(profile)
 
         self._update_profile_ui()
+
+        sounds_page = self.pages.get("Sounds")
+        if sounds_page is not None:
+            updater = getattr(sounds_page, "update_active_profile", None)
+            if callable(updater):
+                updater(profile)
+
+        # Profile-owned microphone settings are restored whenever a profile
+        # becomes active. Inactive profile edits are never sent to hardware.
+        if apply_hardware and self.hardware_worker is not None:
+            try:
+                self.hardware_worker.set_sidetone(int(profile.sidetone))
+            except Exception as exc:
+                print("[CyberDaemon] Profile sidetone apply failed:", exc)
+            try:
+                self.hardware_worker.set_microphone_boost(
+                    int(getattr(profile, "microphone_boost_percent", 0))
+                )
+            except Exception as exc:
+                print("[CyberDaemon] Profile microphone boost apply failed:", exc)
 
         # EQ remains the permanent default sink. With Surround enabled,
         # the complete eight-channel EQ output feeds the eight-channel
@@ -868,6 +1065,38 @@ class MainWindow(QMainWindow):
             MAGENTA,
         )
 
+    def _profile_lighting_apply_requested(
+        self,
+        red,
+        green,
+        blue,
+        brightness,
+        effect,
+    ):
+        """Synchronize RGB edits from Profiles into Lighting and the headset."""
+        profile = self.profile_manager.current_profile
+        lighting_page = self.pages.get("Lighting")
+
+        if lighting_page is not None:
+            loader = getattr(lighting_page, "load_profile", None)
+            if callable(loader):
+                # load_profile also emits the normal Lighting hardware signal.
+                # Block page signals here so this update is applied exactly once
+                # through the explicit call below, without changing its UI logic.
+                previous_block_state = lighting_page.blockSignals(True)
+                try:
+                    loader(profile)
+                finally:
+                    lighting_page.blockSignals(previous_block_state)
+
+        self._lighting_apply_requested(
+            red,
+            green,
+            blue,
+            brightness,
+            effect,
+        )
+
     def _lighting_apply_requested(
         self,
         red,
@@ -876,7 +1105,25 @@ class MainWindow(QMainWindow):
         brightness,
         effect,
     ):
-        """Queue the selected lighting state for the HS80 MAX."""
+        """Queue the selected lighting state and synchronize Profiles UI."""
+
+        # Lighting edits already update the shared ProfileManager. Reflect the
+        # new values in the Profiles editor when it is currently showing the
+        # active profile; never replace the editor for a different profile.
+        profiles_page = self.pages.get("Profiles")
+        active_profile = self.profile_manager.current_profile
+        if (
+            profiles_page is not None
+            and getattr(profiles_page, "_selected_profile", None)
+            is active_profile
+        ):
+            editor_loader = getattr(
+                profiles_page,
+                "_load_profile_into_editor",
+                None,
+            )
+            if callable(editor_loader):
+                editor_loader(active_profile)
 
         print(
             "[CyberDaemon] Lighting apply requested:",
@@ -933,6 +1180,22 @@ class MainWindow(QMainWindow):
         if len(data) < 4:
             return
 
+        # HS80 MAX microphone boom state notification (property 0xA6).
+        # The first report establishes the initial state; only real transitions
+        # generate a sound, so reconnect/startup notifications stay silent.
+        if (
+            len(data) >= 6
+            and data[0] == 0x03
+            and data[1] == 0x01
+            and data[2] == 0x01
+            and data[3] == 0xA6
+        ):
+            muted = data[5] != 0
+            previous = self._last_microphone_muted
+            self._last_microphone_muted = bool(muted)
+            if previous is not None and bool(previous) != bool(muted):
+                self._play_microphone_feedback(bool(muted))
+
         # ----------------------------------------------------
         # Scroll wheel press
         # ----------------------------------------------------
@@ -965,6 +1228,63 @@ class MainWindow(QMainWindow):
                 profile,
                 apply_hardware=True,
             )
+
+    def _play_microphone_feedback(self, microphone_muted):
+        """Play the active profile's microphone-state WAV cue."""
+        profile = self.profile_manager.current_profile
+        sound_id = str(getattr(profile, "sound_id", "") or "")
+        sound_file = self.sound_library.resolve_sound_file(
+            sound_id,
+            bool(microphone_muted),
+        )
+
+        if sound_file is None or not sound_file.is_file():
+            print(
+                "[CyberDaemon SOUNDS] No available cue for profile:",
+                profile.name,
+                sound_id,
+            )
+            return
+
+        player = shutil.which("pw-play") or shutil.which("paplay")
+        if player is None:
+            print("[CyberDaemon SOUNDS] Neither pw-play nor paplay is available.")
+            return
+
+        previous = self._sound_feedback_process
+        self._sound_feedback_process = None
+        if previous is not None and previous.poll() is None:
+            try:
+                previous.terminate()
+            except OSError:
+                pass
+
+        try:
+            self._sound_feedback_process = subprocess.Popen(
+                [player, str(sound_file)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            print(
+                "[CyberDaemon SOUNDS] Playing:",
+                profile.name,
+                "MIC MUTED" if microphone_muted else "MIC ACTIVE",
+                sound_file.name,
+            )
+        except OSError as exc:
+            print("[CyberDaemon SOUNDS] Playback failed:", exc)
+
+    def _profile_sound_changed(self, profile, sound_id):
+        """Refresh sound status when the active profile changes its pack."""
+        if profile is self.profile_manager.current_profile:
+            print(
+                "[CyberDaemon SOUNDS] Active profile sound changed:",
+                profile.name,
+                sound_id,
+            )
+        sounds_page = self.pages.get("Sounds")
+        if sounds_page is not None:
+            sounds_page.update_active_profile(self.profile_manager.current_profile)
 
     # ========================================================
     # UI
@@ -1134,7 +1454,13 @@ class MainWindow(QMainWindow):
         self._add_nav(
             layout,
             "Sidetone",
-            "SIDETONE",
+            "MIC & SIDETONE",
+        )
+
+        self._add_nav(
+            layout,
+            "Sounds",
+            "SOUNDS",
         )
 
         self._add_section(
@@ -1229,6 +1555,7 @@ class MainWindow(QMainWindow):
             "Overview": "icon_overview.svg",
             "Equalizer": "icon_equalizer.svg",
             "Sidetone": "icon_sidetone.svg",
+            "Sounds": "icon_headphones.svg",
             "Lighting": "icon_lighting.svg",
             "Settings": "icon_settings.svg",
             "Profiles": "icon_profiles.svg",
@@ -1293,6 +1620,16 @@ class MainWindow(QMainWindow):
         self.stack.addWidget(sidetone_page)
 
         # ----------------------------------------------------
+        # Sounds
+        # ----------------------------------------------------
+        sounds_page = SoundsPage(
+            profile_manager=self.profile_manager,
+            sound_library=self.sound_library,
+        )
+        self.pages["Sounds"] = sounds_page
+        self.stack.addWidget(sounds_page)
+
+        # ----------------------------------------------------
         # Settings
         # ----------------------------------------------------
         settings_page = SettingsPage()
@@ -1323,7 +1660,8 @@ class MainWindow(QMainWindow):
         # Profiles
         # ----------------------------------------------------
         profiles_page = ProfilesPage(
-            profile_manager=self.profile_manager
+            profile_manager=self.profile_manager,
+            sound_library=self.sound_library,
         )
         self.pages["Profiles"] = profiles_page
         self.stack.addWidget(profiles_page)
@@ -1337,6 +1675,35 @@ class MainWindow(QMainWindow):
         profiles_page.lfe_gain_changed.connect(
             self._lfe_gain_changed
         )
+
+        if hasattr(profiles_page, "sound_changed"):
+            profiles_page.sound_changed.connect(
+                self._profile_sound_changed
+            )
+
+        if hasattr(profiles_page, "sidetone_changed"):
+            profiles_page.sidetone_changed.connect(
+                lambda profile, value: (
+                    self.hardware_worker.set_sidetone(value)
+                    if self.hardware_worker is not None
+                    else None
+                )
+            )
+
+        if hasattr(profiles_page, "microphone_boost_changed"):
+            profiles_page.microphone_boost_changed.connect(
+                lambda profile, value: (
+                    self.hardware_worker.set_microphone_boost(value)
+                    if self.hardware_worker is not None
+                    else None
+                )
+            )
+
+        sounds_page = self.pages.get("Sounds")
+        if sounds_page is not None and hasattr(sounds_page, "library_changed"):
+            sounds_page.library_changed.connect(
+                profiles_page.refresh_sound_library
+            )
 
     def _create_placeholder_page(
         self,
@@ -1497,6 +1864,19 @@ class MainWindow(QMainWindow):
             is not None
         ):
             self.hardware_worker.stop()
+
+        feedback_process = getattr(self, "_sound_feedback_process", None)
+        if feedback_process is not None and feedback_process.poll() is None:
+            try:
+                feedback_process.terminate()
+            except OSError:
+                pass
+
+        sounds_page = self.pages.get("Sounds")
+        if sounds_page is not None:
+            stop_preview = getattr(sounds_page, "_stop_preview", None)
+            if callable(stop_preview):
+                stop_preview()
 
         try:
             self.pipewire_stereo.stop()

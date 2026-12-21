@@ -933,11 +933,11 @@ class LightingPage(QWidget):
             "eyebrow"
         )
 
-        self.brightness_value = QLabel(
-            "100 %"
+        brightness_value_label = QLabel(
+            f"{self.current_brightness} %"
         )
 
-        self.brightness_value.setObjectName(
+        brightness_value_label.setObjectName(
             "valueMono"
         )
 
@@ -948,37 +948,52 @@ class LightingPage(QWidget):
         brightness_header.addStretch()
 
         brightness_header.addWidget(
-            self.brightness_value
+            brightness_value_label
         )
 
         layout.addLayout(
             brightness_header
         )
 
-        self.brightness_slider = QSlider(
+        brightness_slider = QSlider(
             Qt.Horizontal
         )
 
-        self.brightness_slider.setRange(
+        brightness_slider.setRange(
             0,
             100,
         )
 
-        self.brightness_slider.setValue(
-            100
+        brightness_slider.setValue(
+            self.current_brightness
         )
 
-        self.brightness_slider.setObjectName(
+        brightness_slider.setObjectName(
             "cyberSlider"
         )
 
-        self.brightness_slider.valueChanged.connect(
+        brightness_slider.valueChanged.connect(
             self._brightness_changed
         )
 
         layout.addWidget(
-            self.brightness_slider
+            brightness_slider
         )
+
+        # The picker and compact views each own a brightness control.
+        # Keep explicit references to both instead of silently retaining
+        # only the second widget created during page construction.
+        if not hasattr(self, "picker_brightness_slider"):
+            self.picker_brightness_slider = brightness_slider
+            self.picker_brightness_value = brightness_value_label
+        else:
+            self.compact_brightness_slider = brightness_slider
+            self.compact_brightness_value = brightness_value_label
+
+        # Preserve the existing public attribute names for callers that
+        # expect brightness_slider / brightness_value.
+        self.brightness_slider = brightness_slider
+        self.brightness_value = brightness_value_label
 
     # =========================================================
     # EFFECT
@@ -1232,20 +1247,47 @@ class LightingPage(QWidget):
     # =========================================================
 
     def _brightness_changed(self, value):
-        self.current_brightness = int(
-            value
-        )
+        self.current_brightness = max(0, min(100, int(value)))
 
         self.profile_manager.update_rgb(
             brightness=self.current_brightness,
         )
 
-        self.brightness_value.setText(
-            f"{value} %"
-        )
+        self._sync_brightness_controls()
 
         if self.view_stack.currentIndex() == 1:
             self._emit_current_lighting()
+
+    def _sync_brightness_controls(self):
+        """Keep the picker and compact brightness controls in sync."""
+        for slider_name, label_name in (
+            ("picker_brightness_slider", "picker_brightness_value"),
+            ("compact_brightness_slider", "compact_brightness_value"),
+        ):
+            slider = getattr(self, slider_name, None)
+            label = getattr(self, label_name, None)
+
+            if slider is not None:
+                previous_block_state = slider.blockSignals(True)
+                try:
+                    slider.setValue(self.current_brightness)
+                finally:
+                    slider.blockSignals(previous_block_state)
+
+            if label is not None:
+                label.setText(f"{self.current_brightness} %")
+
+        # Keep the legacy aliases pointed at the compact view when available.
+        self.brightness_slider = getattr(
+            self,
+            "compact_brightness_slider",
+            getattr(self, "picker_brightness_slider", None),
+        )
+        self.brightness_value = getattr(
+            self,
+            "compact_brightness_value",
+            getattr(self, "picker_brightness_value", None),
+        )
 
     # =========================================================
     # EFFECT
@@ -1387,9 +1429,6 @@ class LightingPage(QWidget):
         )
 
         self.color_picker.set_color(self.current_color)
-        self.brightness_slider.blockSignals(True)
-        self.brightness_slider.setValue(self.current_brightness)
-        self.brightness_slider.blockSignals(False)
         if hasattr(self, "picker_effect_combo"):
             self.picker_effect_combo.blockSignals(True)
             self.picker_effect_combo.setCurrentText(
@@ -1403,7 +1442,8 @@ class LightingPage(QWidget):
                 self.current_effect
             )
             self.compact_effect_combo.blockSignals(False)
-        self.brightness_value.setText(f"{self.current_brightness} %")
+
+        self._sync_brightness_controls()
         self._update_color_values(self.current_color)
         self._refresh_microphone_color_buttons()
 
@@ -1492,9 +1532,7 @@ class LightingPage(QWidget):
             brightness=self.current_brightness,
         )
 
-        self.brightness_slider.setValue(
-            brightness
-        )
+        self._sync_brightness_controls()
 
         self.color_picker.set_color(
             color

@@ -67,8 +67,8 @@ class WaveformWidget(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
 
-        self.setMinimumHeight(82)
-        self.setMaximumHeight(92)
+        self.setMinimumHeight(48)
+        self.setMaximumHeight(56)
 
         self._phase = 0.0
 
@@ -302,12 +302,12 @@ class CyberCard(QFrame):
 
         self.layout = QVBoxLayout(self)
         self.layout.setContentsMargins(
-            19,
-            17,
-            19,
-            17,
+            16,
+            12,
+            16,
+            12,
         )
-        self.layout.setSpacing(8)
+        self.layout.setSpacing(5)
 
         header = QHBoxLayout()
         header.setContentsMargins(7, 0, 7, 0)
@@ -604,8 +604,8 @@ class OverviewPage(QWidget):
         if not headset_pixmap.isNull():
             visual.setPixmap(
                 headset_pixmap.scaled(
-                    335,
-                    370,
+                    340,
+                    330,
                     Qt.KeepAspectRatio,
                     Qt.SmoothTransformation,
                 )
@@ -739,7 +739,7 @@ class OverviewPage(QWidget):
             headset,
             0,
             0,
-            2,
+            3,
             1,
         )
 
@@ -752,6 +752,7 @@ class OverviewPage(QWidget):
             CYAN,
             "▣",
         )
+        battery.layout.setContentsMargins(16, 12, 16, 20)
 
         self.battery_value = QLabel("--%")
         self.battery_value.setStyleSheet(
@@ -797,7 +798,7 @@ class OverviewPage(QWidget):
 
         battery.add_widget(self.battery_value)
         battery.add_widget(self.battery_bar)
-        battery.layout.addSpacing(7)
+        battery.layout.addSpacing(2)
         battery.add_widget(battery_status_title)
         battery.add_widget(self.battery_status)
 
@@ -816,6 +817,7 @@ class OverviewPage(QWidget):
             CYAN,
             "◖",
         )
+        volume.layout.setContentsMargins(16, 12, 16, 20)
 
         self.volume_value = QLabel("--%")
         self.volume_value.setStyleSheet(
@@ -861,7 +863,7 @@ class OverviewPage(QWidget):
 
         volume.add_widget(self.volume_value)
         volume.add_widget(self.volume_bar)
-        volume.layout.addSpacing(7)
+        volume.layout.addSpacing(2)
         volume.add_widget(volume_status_title)
         volume.add_widget(self.volume_status)
 
@@ -910,10 +912,10 @@ class OverviewPage(QWidget):
             waveform_frame
         )
         waveform_layout.setContentsMargins(
-            9,
-            5,
-            9,
-            5,
+            7,
+            2,
+            7,
+            2,
         )
 
         waveform = WaveformWidget()
@@ -949,7 +951,7 @@ class OverviewPage(QWidget):
 
         microphone.add_widget(self.mic_status)
         microphone.add_widget(waveform_frame)
-        microphone.layout.addSpacing(1)
+        microphone.layout.addSpacing(0)
         microphone.add_widget(mic_detail_title)
         microphone.add_widget(mic_detail)
 
@@ -969,15 +971,23 @@ class OverviewPage(QWidget):
             "▣",
         )
 
+        # Compact value boxes keep room for the Auto-Shutdown row.
         self.firmware_value = self._make_value_box(
-            "--"
+            "--",
+            compact=True,
         )
         self.connection_value = self._make_value_box(
-            "USB RECEIVER"
+            "USB RECEIVER",
+            compact=True,
         )
         self.device_status_value = self._make_value_box(
             "●  CONNECTED",
             green=True,
+            compact=True,
+        )
+        self.auto_shutdown_value = self._make_value_box(
+            "NOT VERIFIED",
+            compact=True,
         )
 
         self._add_device_row(
@@ -998,11 +1008,68 @@ class OverviewPage(QWidget):
             self.device_status_value,
         )
 
+        self._add_device_row(
+            device,
+            "AUTO SHUTDOWN",
+            self.auto_shutdown_value,
+        )
+
         grid.addWidget(
             device,
             1,
             2,
         )
+
+        # ====================================================
+        # AUDIO CHAIN STATUS
+        # ====================================================
+
+        audio_chain = CyberCard(
+            "AUDIO // CHAIN STATUS",
+            CYAN,
+            "⌁",
+        )
+
+        self.audio_chain_values = {}
+        for name in ("EQUALIZER", "7.1 SURROUND", "HRIR", "PIPEWIRE DSP"):
+            value = self._make_value_box("NOT VERIFIED")
+            value.setMinimumWidth(132)
+            self.audio_chain_values[name] = value
+            self._add_device_row(audio_chain, name, value)
+
+        grid.addWidget(
+            audio_chain,
+            2,
+            1,
+        )
+
+        # ====================================================
+        # AUDIO CONFIGURATION
+        # ====================================================
+
+        audio_config = CyberCard(
+            "AUDIO // CONFIGURATION",
+            MAGENTA,
+            "≋",
+        )
+
+        self.audio_config_values = {}
+        for name in ("ACTIVE PROFILE", "LFE / BASS", "SIDETONE"):
+            value = self._make_value_box("NOT VERIFIED")
+            value.setMinimumWidth(132)
+            self.audio_config_values[name] = value
+            self._add_device_row(audio_config, name, value)
+
+        grid.addWidget(
+            audio_config,
+            2,
+            2,
+        )
+
+        # Keep the new cards below the four compact status cards.
+        grid.setRowStretch(0, 1)
+        grid.setRowStretch(1, 1)
+        grid.setRowStretch(2, 1)
 
         root.addLayout(grid, 1)
 
@@ -1028,7 +1095,7 @@ class OverviewPage(QWidget):
         bar.setRange(0, 100)
         bar.setValue(0)
         bar.setTextVisible(False)
-        bar.setFixedHeight(29)
+        bar.setFixedHeight(22)
 
         bar.setStyleSheet(
             f"""
@@ -1052,8 +1119,11 @@ class OverviewPage(QWidget):
         self,
         text,
         green=False,
+        compact=False,
     ):
         color = GREEN if green else "#e9f7ff"
+        font_size = 12 if compact else 13
+        padding = "3px 7px" if compact else "5px 9px"
 
         label = QLabel(text)
         label.setAlignment(Qt.AlignCenter)
@@ -1061,12 +1131,12 @@ class OverviewPage(QWidget):
             f"""
             QLabel {{
                 color: {color};
-                font-size: 13px;
+                font-size: {font_size}px;
                 font-weight: 900;
                 background: #061118;
                 border: 1px solid #087f9c;
                 border-radius: 7px;
-                padding: 9px 13px;
+                padding: {padding};
             }}
             """
         )
@@ -1099,6 +1169,48 @@ class OverviewPage(QWidget):
         row.addWidget(value_widget)
 
         card.layout.addLayout(row)
+
+    def set_auto_shutdown_status(self, enabled, minutes=None):
+        """Display the configured automatic shutdown state."""
+        if not enabled:
+            display = "OFF"
+            color = TEXT_SECONDARY
+        elif minutes is None:
+            display = "ON"
+            color = GREEN
+        else:
+            try:
+                minutes = int(minutes)
+            except (TypeError, ValueError):
+                display = "ON"
+                color = GREEN
+            else:
+                if minutes <= 0:
+                    display = "ON"
+                elif minutes < 60:
+                    display = f"{minutes} MIN"
+                else:
+                    hours = minutes / 60
+                    if hours.is_integer():
+                        display = f"{int(hours)} H"
+                    else:
+                        display = f"{hours:g} H"
+                color = GREEN
+
+        self.auto_shutdown_value.setText(display)
+        self.auto_shutdown_value.setStyleSheet(
+            f"""
+            QLabel {{
+                color: {color};
+                font-size: 12px;
+                font-weight: 900;
+                background: #061118;
+                border: 1px solid #087f9c;
+                border-radius: 7px;
+                padding: 3px 7px;
+            }}
+            """
+        )
 
     # ========================================================
     # LIVE SYSTEM VOLUME
@@ -1145,6 +1257,111 @@ class OverviewPage(QWidget):
                 background: transparent;
             }}
             """
+        )
+
+    # ========================================================
+    # AUDIO STATUS CARDS
+    # ========================================================
+
+    def _set_audio_value(self, values, key, value):
+        """Update one audio overview value without inventing a fallback."""
+        label = values.get(key)
+        if label is None:
+            return
+
+        display = (
+            "NOT VERIFIED"
+            if value is None or str(value).strip() == ""
+            else str(value)
+        )
+        label.setText(display)
+
+        normalized = display.strip().upper()
+        if normalized in {
+            "ACTIVE",
+            "ON",
+            "READY",
+            "LOADED",
+            "CONNECTED",
+        }:
+            color = GREEN
+        elif normalized in {
+            "OFF",
+            "DISABLED",
+            "INACTIVE",
+            "NOT LOADED",
+            "UNAVAILABLE",
+        }:
+            color = TEXT_SECONDARY
+        else:
+            color = "#e9f7ff"
+
+        label.setStyleSheet(
+            f"""
+            QLabel {{
+                color: {color};
+                font-size: 13px;
+                font-weight: 900;
+                background: #061118;
+                border: 1px solid #087f9c;
+                border-radius: 7px;
+                padding: 5px 9px;
+            }}
+            """
+        )
+
+    def set_audio_chain_status(
+        self,
+        *,
+        equalizer=None,
+        surround=None,
+        hrir=None,
+        pipewire_dsp=None,
+    ):
+        """Receive verified runtime state for the Audio Chain card."""
+        self._set_audio_value(
+            self.audio_chain_values,
+            "EQUALIZER",
+            equalizer,
+        )
+        self._set_audio_value(
+            self.audio_chain_values,
+            "7.1 SURROUND",
+            surround,
+        )
+        self._set_audio_value(
+            self.audio_chain_values,
+            "HRIR",
+            hrir,
+        )
+        self._set_audio_value(
+            self.audio_chain_values,
+            "PIPEWIRE DSP",
+            pipewire_dsp,
+        )
+
+    def set_audio_configuration(
+        self,
+        *,
+        active_profile=None,
+        lfe_bass=None,
+        sidetone=None,
+    ):
+        """Receive active profile configuration for the Overview card."""
+        self._set_audio_value(
+            self.audio_config_values,
+            "ACTIVE PROFILE",
+            active_profile,
+        )
+        self._set_audio_value(
+            self.audio_config_values,
+            "LFE / BASS",
+            lfe_bass,
+        )
+        self._set_audio_value(
+            self.audio_config_values,
+            "SIDETONE",
+            sidetone,
         )
 
     # ========================================================
@@ -1233,7 +1450,7 @@ class OverviewPage(QWidget):
                 background: #061118;
                 border: 1px solid #087f9c;
                 border-radius: 7px;
-                padding: 9px 13px;
+                padding: 5px 9px;
             }}
             """
         )
@@ -1281,7 +1498,7 @@ class OverviewPage(QWidget):
                     background: #061118;
                     border: 1px solid #087f9c;
                     border-radius: 7px;
-                    padding: 9px 13px;
+                    padding: 5px 9px;
                 }}
                 """
             )
@@ -1353,7 +1570,7 @@ class OverviewPage(QWidget):
                     background: #061118;
                     border: 1px solid #087f9c;
                     border-radius: 7px;
-                    padding: 9px 13px;
+                    padding: 5px 9px;
                 }}
                 """
             )

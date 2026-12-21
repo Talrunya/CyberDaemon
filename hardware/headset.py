@@ -1,3 +1,4 @@
+
 from dataclasses import dataclass
 
 from .receiver import HS80Receiver
@@ -39,6 +40,32 @@ class HS80Headset:
         self._battery_valid_count = 0
         self._battery_pending = None
 
+    def check_presence(self) -> bool:
+        """Check headset presence without using the cached battery value.
+
+        This method deliberately performs a fresh battery request. A missing
+        or invalid response must not be interpreted as a successful presence
+        check just because a previous battery value is still cached.
+        """
+        response = self.receiver.transfer(
+            HEADSET_ENDPOINT,
+            CMD_GET_BATTERY,
+        )
+
+        if response is None or len(response) < 6:
+            return False
+
+        if response[2] != 0x02 or response[3] != 0x00:
+            return False
+
+        raw = response[4] | (response[5] << 8)
+
+        # A zero or out-of-range value is not accepted as proof of presence.
+        if raw == 0 or raw > 1000:
+            return False
+
+        return True
+
     def get_firmware(self):
         response = self.receiver.transfer(
             HEADSET_ENDPOINT,
@@ -48,14 +75,13 @@ class HS80Headset:
         if response is None or len(response) < 8:
             return self.status.firmware
 
-        # The known HS80 MAX firmware response has the vendor response
-        # identifier at byte 2 and 00 at byte 3:
+        # The HS80 MAX firmware response uses the following layout:
         #
-        #   01 01 02 00 00 16 0f 01 ...
+        #   01 01 02 00 <major> <minor> <patch-low> <patch-high> ...
         #
-        # Other asynchronous reports can also start with 01 01 02 00,
-        # but they do not carry the firmware signature byte at index 7.
-        if response[2] != 0x02 or response[3] != 0x00 or response[7] != 0x01:
+        # The patch number is a 16-bit little-endian value. For example,
+        # 0F 01 represents 271, not 15 followed by a signature byte.
+        if response[2] != 0x02 or response[3] != 0x00:
             print(
                 "[HS80] Invalid firmware response "
                 "(not a firmware packet; keeping previous value)."
@@ -64,12 +90,11 @@ class HS80Headset:
 
         major = response[4]
         minor = response[5]
-        patch = response[6]
+        patch = int.from_bytes(response[6:8], "little")
 
-        # Firmware components must be plausible version numbers.
-        # This prevents asynchronous/status data such as 118.2.0
-        # from being displayed as firmware.
-        if major > 9 or minor > 99 or patch > 99:
+        # Reject implausible values so unrelated asynchronous HID reports
+        # cannot replace a previously verified firmware version.
+        if major > 9 or minor > 99 or patch > 999:
             print(
                 "[HS80] Invalid firmware values: "
                 f"{major}.{minor}.{patch} "
@@ -308,32 +333,86 @@ class HS80Headset:
         return response is not None
 
     def set_auto_power_off(self, enabled: bool) -> bool:
-        """Enable or disable HS80 MAX automatic power-off."""
+        """Enable or disable HS80 MAX automatic power-off.
 
-        value = 0x01 if bool(enabled) else 0x00
+        The HS80 MAX can reject the first mode command with status 0x03.
+        Repeat the same command once for both ENABLED and DISABLED; accept
+        the change only after the firmware returns status 0x00.
+        """
+
+        enabled = bool(enabled)
+        value = 0x01 if enabled else 0x00
+        command = bytes([0x01, 0x0D, 0x00, value])
+
+        # Both mode transitions get one retry. In particular, ENABLED must
+        # not fail permanently on the first status 0x03 response.
+        attempts = 2
+
+        for attempt in range(1, attempts + 1):
+            response = self.receiver.transfer(
+                HEADSET_ENDPOINT,
+                command,
+            )
+
+            if response is None or len(response) < 4:
+                action = "enable" if enabled else "disable"
+                print(
+                    "[HS80 SLEEP] Failed to "
+                    f"{action} automatic power-off: no valid response."
+                )
+                if attempt < attempts:
+                    print(
+                        "[HS80 SLEEP] Retrying auto power-off "
+                        f"{action} command."
+                    )
+                    continue
+                return False
+
+            status = response[3]
+            if status == 0x00:
+                state = "enabled" if enabled else "disabled"
+                print(
+                    "[HS80 SLEEP] Auto power-off "
+                    f"{state}."
+                )
+                return True
+
+            action = "enable" if enabled else "disable"
+            print(
+                "[HS80 SLEEP] Firmware rejected auto power-off "
+                f"{action} "
+                f"(status 0x{status:02x}, attempt {attempt}/{attempts})."
+            )
+
+            if attempt < attempts:
+                print(
+                    "[HS80 SLEEP] Retrying auto power-off "
+                    f"{action} command."
+                )
+
+        return False
+
+    def clear_sleep_timer(self) -> bool:
+        """Clear the HS80 MAX hardware sleep timer and verify its status."""
 
         response = self.receiver.transfer(
             HEADSET_ENDPOINT,
-            bytes([
-                0x01,
-                0x0D,
-                0x00,
-                value,
-            ]),
+            CMD_SLEEP + (0).to_bytes(4, "little"),
         )
 
-        if response is None:
+        if response is None or len(response) < 4:
+            print("[HS80 SLEEP] Failed to clear timer: no valid response.")
+            return False
+
+        status = response[3]
+        if status != 0x00:
             print(
-                "[HS80 SLEEP] Failed to "
-                f"{"enable" if enabled else "disable"} "
-                "automatic power-off."
+                "[HS80 SLEEP] Firmware rejected timer clear "
+                f"(status 0x{status:02x})."
             )
             return False
 
-        print(
-            "[HS80 SLEEP] Auto power-off "
-            f"{"enabled" if enabled else "disabled"}."
-        )
+        print("[HS80 SLEEP] Hardware timer cleared.")
         return True
 
     def set_sleep_timer(self, minutes: int) -> bool:
@@ -366,6 +445,22 @@ class HS80Headset:
             print(
                 "[HS80 SLEEP] Failed to set timeout: "
                 f"{minutes} min"
+            )
+            return False
+
+        if len(response) < 4:
+            print(
+                "[HS80 SLEEP] Invalid timer response: "
+                + response.hex(" ")
+            )
+            return False
+
+        status = response[3]
+
+        if status != 0x00:
+            print(
+                "[HS80 SLEEP] Firmware rejected timer "
+                f"({minutes} min, status 0x{status:02x})."
             )
             return False
 

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from PySide6.QtCore import Qt, QTimer, QPointF, QRectF, Signal
-from PySide6.QtGui import QBrush, QPainter, QPen, QPainterPath
+from PySide6.QtCore import Qt, QTimer, QRectF, Signal
+from PySide6.QtGui import QBrush, QColor, QPainter, QPen, QPainterPath
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
@@ -34,7 +34,8 @@ class CyberCard(QFrame):
 
         label = QLabel(title)
         label.setStyleSheet(
-            f"color: {CYAN}; background: transparent; border: none; font-size: 12px; font-weight: 900; letter-spacing: 2px;"
+            f"color: {CYAN}; background: transparent; border: none; "
+            "font-size: 12px; font-weight: 900; letter-spacing: 2px;"
         )
         header.addWidget(label)
 
@@ -79,9 +80,22 @@ class CyberCard(QFrame):
 
 
 class SidetonePage(QWidget):
-    sidetone_apply_requested = Signal(int)
+    """Hardware sidetone and PipeWire microphone boost controls."""
 
-    """CyberDaemon hardware sidetone control for the HS80 MAX."""
+    sidetone_apply_requested = Signal(int)
+    microphone_boost_apply_requested = Signal(int)
+
+    BOOST_MIN_PERCENT = 0
+    BOOST_MAX_PERCENT = 100
+    BOOST_STEP_PERCENT = 5
+    BOOST_MAX_DB = 10.0
+
+    _BOOST_COLORS = (
+        (0.00, "#43c66b"),
+        (0.35, "#29a9d8"),
+        (0.70, "#9362d8"),
+        (1.00, "#ef4141"),
+    )
 
     def __init__(self, profile_manager=None, parent=None):
         super().__init__(parent)
@@ -92,15 +106,109 @@ class SidetonePage(QWidget):
             else ProfileManager()
         )
         self._loading = False
+        self._loading_boost = False
 
         self._build_ui()
         self.load_profile(self.profile_manager.current_profile)
+        self.set_microphone_boost_value(0)
 
         self._status_timer = QTimer(self)
         self._status_timer.setInterval(1000)
         self._status_timer.timeout.connect(self._update_hardware_status)
         self._status_timer.start()
         self._update_hardware_status()
+
+    # ============================================================
+    # UI HELPERS
+    # ============================================================
+
+    @staticmethod
+    def _slider_base_style(handle_color: str, gradient: str | None = None) -> str:
+        sub_page = (
+            f"background: {gradient};"
+            if gradient
+            else f"background: {CYAN};"
+        )
+        return f"""
+            QSlider::groove:horizontal {{
+                height: 8px;
+                background: #071017;
+                border: 1px solid #0b5164;
+                border-radius: 4px;
+            }}
+            QSlider::sub-page:horizontal {{
+                {sub_page}
+                border-radius: 4px;
+            }}
+            QSlider::add-page:horizontal {{
+                background: #071017;
+                border-radius: 4px;
+            }}
+            QSlider::handle:horizontal {{
+                width: 18px;
+                height: 18px;
+                margin: -6px 0;
+                background: {handle_color};
+                border: 2px solid #e8faff;
+                border-radius: 10px;
+            }}
+            QSlider::handle:horizontal:hover {{
+                border: 2px solid #ffffff;
+            }}
+        """
+
+    @classmethod
+    def _boost_color(cls, percent: int) -> str:
+        position = max(0.0, min(1.0, int(percent) / 100.0))
+        for index in range(len(cls._BOOST_COLORS) - 1):
+            start_pos, start_hex = cls._BOOST_COLORS[index]
+            end_pos, end_hex = cls._BOOST_COLORS[index + 1]
+            if position <= end_pos:
+                span = end_pos - start_pos
+                ratio = 0.0 if span <= 0 else (position - start_pos) / span
+                start = QColor(start_hex)
+                end = QColor(end_hex)
+                red = round(start.red() + (end.red() - start.red()) * ratio)
+                green = round(start.green() + (end.green() - start.green()) * ratio)
+                blue = round(start.blue() + (end.blue() - start.blue()) * ratio)
+                return QColor(red, green, blue).name()
+        return cls._BOOST_COLORS[-1][1]
+
+    @classmethod
+    def _boost_gradient(cls) -> str:
+        stops = " ".join(
+            f"stop:{position:.2f} {color}"
+            for position, color in cls._BOOST_COLORS
+        )
+        return f"qlineargradient(x1:0, y1:0, x2:1, y2:0, {stops})"
+
+    @classmethod
+    def _boost_db(cls, percent: int) -> float:
+        return (max(0, min(100, int(percent))) / 100.0) * cls.BOOST_MAX_DB
+
+    def _style_sidetone_slider(self, percent: int):
+        """Use the shared green-blue-purple-red slider design for sidetone."""
+        color = self._boost_color(percent)
+        self.slider.setStyleSheet(
+            self._slider_base_style(color, self._boost_gradient())
+        )
+
+    def _update_sidetone_label(self, percent: int):
+        """Keep the sidetone value label in sync with the slider accent."""
+        color = self._boost_color(percent)
+        self.value_label.setText(f"{percent} %")
+        self.value_label.setStyleSheet(
+            f"color: {color}; font-size: 30px; font-weight: 900; letter-spacing: 1px;"
+        )
+        self._style_sidetone_slider(percent)
+
+    def _style_boost_slider(self, percent: int):
+        self.boost_slider.setStyleSheet(
+            self._slider_base_style(
+                self._boost_color(percent),
+                self._boost_gradient(),
+            )
+        )
 
     # ============================================================
     # UI
@@ -111,10 +219,10 @@ class SidetonePage(QWidget):
         root.setContentsMargins(30, 28, 30, 28)
         root.setSpacing(14)
 
-        title = QLabel("SIDETONE")
+        title = QLabel("MIC & SIDETONE")
         title.setObjectName("pageTitle")
 
-        subtitle = QLabel("AUDIO // HARDWARE SIDETONE CONTROL")
+        subtitle = QLabel("AUDIO // HARDWARE SIDETONE & MICROPHONE BOOST")
         subtitle.setObjectName("eyebrow")
 
         root.addWidget(title)
@@ -122,11 +230,11 @@ class SidetonePage(QWidget):
         root.addSpacing(8)
 
         # ------------------------------------------------------------
-        # MAIN SIDETONE CARD
+        # HARDWARE SIDETONE
         # ------------------------------------------------------------
-        card = CyberCard("SIDETONE // LEVEL", CYAN)
-        card_layout = card.layout
-        card_layout.addSpacing(18)
+        sidetone_card = CyberCard("SIDETONE // HARDWARE LEVEL", CYAN)
+        sidetone_layout = sidetone_card.layout
+        sidetone_layout.addSpacing(14)
 
         level_row = QHBoxLayout()
         level_row.setContentsMargins(7, 0, 7, 0)
@@ -145,43 +253,18 @@ class SidetonePage(QWidget):
         level_row.addWidget(level_title)
         level_row.addStretch()
         level_row.addWidget(self.value_label)
-        card_layout.addLayout(level_row)
-        card_layout.addSpacing(18)
+        sidetone_layout.addLayout(level_row)
+        sidetone_layout.addSpacing(14)
 
         self.slider = QSlider(Qt.Horizontal)
         self.slider.setRange(0, 100)
         self.slider.setSingleStep(1)
         self.slider.setPageStep(10)
-        self.slider.setMinimumHeight(30)
+        self.slider.setMinimumHeight(32)
         self.slider.setCursor(Qt.PointingHandCursor)
-        self.slider.setStyleSheet(
-            f"""
-            QSlider::groove:horizontal {{
-                height: 6px;
-                background: #071017;
-                border: 1px solid #0b5164;
-                border-radius: 3px;
-            }}
-            QSlider::sub-page:horizontal {{
-                background: {CYAN};
-                border-radius: 3px;
-            }}
-            QSlider::add-page:horizontal {{
-                background: #071017;
-                border-radius: 3px;
-            }}
-            QSlider::handle:horizontal {{
-                width: 16px;
-                height: 16px;
-                margin: -6px 0;
-                background: {CYAN};
-                border: 2px solid #d9ffff;
-                border-radius: 8px;
-            }}
-            """
-        )
+        self._style_sidetone_slider(0)
         self.slider.valueChanged.connect(self._sidetone_changed)
-        card_layout.addWidget(self.slider)
+        sidetone_layout.addWidget(self.slider)
 
         range_row = QHBoxLayout()
         range_row.setContentsMargins(7, 0, 7, 0)
@@ -194,55 +277,99 @@ class SidetonePage(QWidget):
         range_row.addWidget(minimum)
         range_row.addStretch()
         range_row.addWidget(maximum)
-        card_layout.addLayout(range_row)
-        card_layout.addSpacing(24)
-
-        # ------------------------------------------------------------
-        # STATUS / DESCRIPTION
-        # ------------------------------------------------------------
-        status_row = QHBoxLayout()
-        status_row.setContentsMargins(7, 0, 7, 0)
+        sidetone_layout.addLayout(range_row)
 
         self.status_label = QLabel("CHECKING HARDWARE ...")
         self.status_label.setStyleSheet(
             f"color: {CYAN}; font-size: 11px; font-weight: 900; letter-spacing: 2px;"
         )
-        status_row.addWidget(self.status_label)
-        status_row.addStretch()
-        card_layout.addLayout(status_row)
-        card_layout.addSpacing(8)
+        sidetone_layout.addWidget(self.status_label)
 
-        info_panel = QFrame()
-        info_panel.setObjectName("sidetoneInfo")
-        info_panel.setStyleSheet(
-            """
-            QFrame#sidetoneInfo {
-                background: #03070b;
-                border: 1px solid #0b2731;
-                border-radius: 5px;
-            }
-            """
-        )
-        info_layout = QVBoxLayout(info_panel)
-        info_layout.setContentsMargins(14, 12, 14, 12)
-
-        self.info_label = QLabel(
+        self.sidetone_info_label = QLabel(
             "Sidetone gibt das Mikrofonsignal direkt über das Headset wieder.\n"
-            "Die Hardware-Steuerung erfolgt über ALSA."
+            "Die Hardware-Steuerung erfolgt direkt über HID."
         )
-        self.info_label.setStyleSheet(
+        self.sidetone_info_label.setStyleSheet(
             "font-size: 12px; font-weight: 600; background: transparent; border: none;"
         )
-        self.info_label.setWordWrap(True)
-        info_layout.addWidget(self.info_label)
-        card_layout.addWidget(info_panel)
-        card_layout.addStretch(1)
+        self.sidetone_info_label.setWordWrap(True)
+        sidetone_layout.addWidget(self.sidetone_info_label)
+        root.addWidget(sidetone_card)
 
-        root.addWidget(card, 1)
+        # ------------------------------------------------------------
+        # SOFTWARE MICROPHONE BOOST
+        # ------------------------------------------------------------
+        boost_card = CyberCard("MICROPHONE BOOST // PIPEWIRE", MAGENTA)
+        boost_layout = boost_card.layout
+        boost_layout.addSpacing(14)
 
+        boost_header = QHBoxLayout()
+        boost_header.setContentsMargins(7, 0, 7, 0)
+
+        boost_title = QLabel("MICROPHONE GAIN")
+        boost_title.setStyleSheet(
+            f"color: {CYAN}; font-size: 11px; font-weight: 900; letter-spacing: 2px;"
+        )
+
+        self.boost_value_label = QLabel("+0.0 dB")
+        self.boost_value_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.boost_value_label.setStyleSheet(
+            "color: #43c66b; font-size: 30px; font-weight: 900; letter-spacing: 1px;"
+        )
+
+        boost_header.addWidget(boost_title)
+        boost_header.addStretch()
+        boost_header.addWidget(self.boost_value_label)
+        boost_layout.addLayout(boost_header)
+        boost_layout.addSpacing(14)
+
+        self.boost_slider = QSlider(Qt.Horizontal)
+        self.boost_slider.setRange(
+            self.BOOST_MIN_PERCENT,
+            self.BOOST_MAX_PERCENT,
+        )
+        self.boost_slider.setSingleStep(self.BOOST_STEP_PERCENT)
+        self.boost_slider.setPageStep(10)
+        self.boost_slider.setTickInterval(self.BOOST_STEP_PERCENT)
+        self.boost_slider.setMinimumHeight(34)
+        self.boost_slider.setCursor(Qt.PointingHandCursor)
+        self._style_boost_slider(0)
+        self.boost_slider.valueChanged.connect(self._microphone_boost_changed)
+        boost_layout.addWidget(self.boost_slider)
+
+        boost_range_row = QHBoxLayout()
+        boost_range_row.setContentsMargins(7, 0, 7, 0)
+        boost_minimum = QLabel("0 dB  //  OFF")
+        boost_maximum = QLabel("+10 dB  //  MAX")
+        for label in (boost_minimum, boost_maximum):
+            label.setStyleSheet(
+                "font-size: 10px; font-weight: 800; letter-spacing: 1px;"
+            )
+        boost_range_row.addWidget(boost_minimum)
+        boost_range_row.addStretch()
+        boost_range_row.addWidget(boost_maximum)
+        boost_layout.addLayout(boost_range_row)
+
+        self.boost_percent_label = QLabel("0 % BOOST")
+        self.boost_percent_label.setStyleSheet(
+            "color: #8b9ba8; font-size: 10px; font-weight: 800; letter-spacing: 1px;"
+        )
+        self.boost_percent_label.setContentsMargins(7, 2, 7, 0)
+        boost_layout.addWidget(self.boost_percent_label)
+
+        self.boost_info_label = QLabel(
+            "Hebt ausschließlich den HS80-MAX-Mikrofoneingang softwareseitig an. "
+            "Die Hardware-Sidetone-Steuerung bleibt davon unabhängig."
+        )
+        self.boost_info_label.setStyleSheet(
+            "font-size: 12px; font-weight: 600; background: transparent; border: none;"
+        )
+        self.boost_info_label.setWordWrap(True)
+        boost_layout.addWidget(self.boost_info_label)
+        root.addWidget(boost_card, 1)
 
     # ============================================================
-    # PROFILE
+    # PROFILE / RESTORED SETTINGS
     # ============================================================
 
     def load_profile(self, profile):
@@ -259,20 +386,35 @@ class SidetonePage(QWidget):
                 ),
             )
             self.slider.setValue(value)
-            self.value_label.setText(f"{value} %")
+            self._update_sidetone_label(value)
         finally:
             self._loading = False
 
         if profile is self.profile_manager.current_profile:
             self.sidetone_apply_requested.emit(value)
 
+    def set_microphone_boost_value(self, percent: int):
+        """Update the boost slider from the persisted worker setting."""
+        value = max(
+            self.BOOST_MIN_PERCENT,
+            min(self.BOOST_MAX_PERCENT, int(percent)),
+        )
+        value = int(round(value / self.BOOST_STEP_PERCENT) * self.BOOST_STEP_PERCENT)
+
+        self._loading_boost = True
+        try:
+            self.boost_slider.setValue(value)
+            self._update_boost_labels(value)
+        finally:
+            self._loading_boost = False
+
     # ============================================================
-    # SIDETONE
+    # HARDWARE SIDETONE
     # ============================================================
 
     def _sidetone_changed(self, value):
         value = max(0, min(100, int(value)))
-        self.value_label.setText(f"{value} %")
+        self._update_sidetone_label(value)
 
         if self._loading:
             return
@@ -285,14 +427,52 @@ class SidetonePage(QWidget):
         self.sidetone_apply_requested.emit(value)
 
     # ============================================================
+    # MICROPHONE BOOST
+    # ============================================================
+
+    def _update_boost_labels(self, percent: int):
+        db = self._boost_db(percent)
+        color = self._boost_color(percent)
+        self.boost_value_label.setText(f"+{db:.1f} dB")
+        self.boost_value_label.setStyleSheet(
+            f"color: {color}; font-size: 30px; font-weight: 900; letter-spacing: 1px;"
+        )
+        self.boost_percent_label.setText(f"{percent} % BOOST")
+        self._style_boost_slider(percent)
+
+    def _microphone_boost_changed(self, value):
+        value = max(
+            self.BOOST_MIN_PERCENT,
+            min(self.BOOST_MAX_PERCENT, int(value)),
+        )
+        snapped = int(
+            round(value / self.BOOST_STEP_PERCENT) * self.BOOST_STEP_PERCENT
+        )
+        snapped = max(
+            self.BOOST_MIN_PERCENT,
+            min(self.BOOST_MAX_PERCENT, snapped),
+        )
+
+        if snapped != value:
+            self.boost_slider.blockSignals(True)
+            self.boost_slider.setValue(snapped)
+            self.boost_slider.blockSignals(False)
+            value = snapped
+
+        self._update_boost_labels(value)
+
+        if self._loading_boost:
+            return
+
+        self.microphone_boost_apply_requested.emit(value)
+
+    # ============================================================
     # STATUS
     # ============================================================
 
     def _update_hardware_status(self):
-        self.status_label.setText(
-            "HARDWARE SIDETONE // HID READY"
-        )
-        self.info_label.setText(
+        self.status_label.setText("HARDWARE SIDETONE // HID READY")
+        self.sidetone_info_label.setText(
             "Sidetone gibt das Mikrofonsignal direkt über das Headset wieder.\n"
             "Die Hardware-Steuerung erfolgt direkt über HID."
         )

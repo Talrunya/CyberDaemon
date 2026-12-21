@@ -885,7 +885,9 @@ class SettingsPage(QWidget):
         available = bool(available)
 
         self.power_toggle.setEnabled(available)
-        self.sleep_combo.setEnabled(available)
+        self.sleep_combo.setEnabled(
+            available and self.auto_power_off_enabled()
+        )
 
     def set_firmware_versions(
         self,

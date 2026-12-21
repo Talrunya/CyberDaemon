@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from hardware.profiles import ProfileManager
+from hardware.sound_library import SoundLibrary
 
 
 EFFECTS = [
@@ -27,6 +28,14 @@ EFFECTS = [
     "Watercolor",
     "Spiral",
 ]
+
+
+PROFILE_SLIDER_COLORS = (
+    (0.00, "#43c66b"),
+    (0.35, "#29a9d8"),
+    (0.70, "#9362d8"),
+    (1.00, "#ef4141"),
+)
 
 
 class CyberCard(QFrame):
@@ -112,10 +121,14 @@ class ProfilesPage(QWidget):
     lighting_apply_requested = Signal(int, int, int, int, str)
     surround_changed = Signal(object, bool)
     lfe_gain_changed = Signal(object, float)
+    sidetone_changed = Signal(object, int)
+    microphone_boost_changed = Signal(object, int)
+    sound_changed = Signal(object, str)
 
     def __init__(
         self,
         profile_manager=None,
+        sound_library=None,
         parent=None,
     ):
         super().__init__(parent)
@@ -124,6 +137,12 @@ class ProfilesPage(QWidget):
             profile_manager
             if profile_manager is not None
             else ProfileManager()
+        )
+
+        self.sound_library = (
+            sound_library
+            if sound_library is not None
+            else SoundLibrary()
         )
 
         self._loading = False
@@ -330,7 +349,11 @@ class ProfilesPage(QWidget):
         brightness_label.setObjectName("eyebrow")
 
         self.brightness_slider = QSlider(Qt.Horizontal)
+        self.brightness_slider.setObjectName("profileAudioSlider")
         self.brightness_slider.setRange(0, 100)
+        self.brightness_slider.setMinimumHeight(32)
+        self.brightness_slider.setCursor(Qt.PointingHandCursor)
+        self._style_profile_audio_slider(self.brightness_slider, 100)
         self.brightness_slider.valueChanged.connect(
             self._brightness_changed
         )
@@ -399,7 +422,11 @@ class ProfilesPage(QWidget):
         sidetone_label.setObjectName("eyebrow")
 
         self.sidetone_slider = QSlider(Qt.Horizontal)
+        self.sidetone_slider.setObjectName("profileAudioSlider")
         self.sidetone_slider.setRange(0, 100)
+        self.sidetone_slider.setMinimumHeight(32)
+        self.sidetone_slider.setCursor(Qt.PointingHandCursor)
+        self._style_profile_audio_slider(self.sidetone_slider, 0)
         self.sidetone_slider.valueChanged.connect(
             self._sidetone_changed
         )
@@ -418,6 +445,77 @@ class ProfilesPage(QWidget):
         sidetone_row.addWidget(self.sidetone_value)
 
         audio_card.add_layout(sidetone_row)
+
+        microphone_boost_row = QHBoxLayout()
+        microphone_boost_label = QLabel("MICROPHONE BOOST")
+        microphone_boost_label.setObjectName("eyebrow")
+        microphone_boost_label.setToolTip(
+            "Software gain for the HS80 MAX microphone input only: 0 to +10 dB."
+        )
+
+        self.microphone_boost_slider = QSlider(Qt.Horizontal)
+        self.microphone_boost_slider.setObjectName("profileAudioSlider")
+        self.microphone_boost_slider.setRange(0, 100)
+        self.microphone_boost_slider.setSingleStep(5)
+        self.microphone_boost_slider.setPageStep(5)
+        self.microphone_boost_slider.setMinimumHeight(32)
+        self.microphone_boost_slider.setCursor(Qt.PointingHandCursor)
+        self._style_profile_audio_slider(self.microphone_boost_slider, 0)
+        self.microphone_boost_slider.valueChanged.connect(
+            self._microphone_boost_changed
+        )
+
+        self.microphone_boost_value = QLabel("+0.0 dB")
+        self.microphone_boost_value.setMinimumWidth(72)
+        self.microphone_boost_value.setStyleSheet(
+            "color: #00E5FF; font-weight: 800;"
+        )
+
+        microphone_boost_row.addWidget(microphone_boost_label)
+        microphone_boost_row.addWidget(self.microphone_boost_slider, 1)
+        microphone_boost_row.addWidget(self.microphone_boost_value)
+        audio_card.add_layout(microphone_boost_row)
+
+        sound_row = QHBoxLayout()
+        sound_label = QLabel("MIC FEEDBACK SOUND")
+        sound_label.setObjectName("eyebrow")
+        sound_label.setToolTip(
+            "Wählt das Soundpaket für Mikrofon aktiv und Mikrofon stumm "
+            "in diesem Profil."
+        )
+
+        self.sound_combo = QComboBox()
+        self.sound_combo.setMinimumHeight(32)
+        self.sound_combo.setCursor(Qt.PointingHandCursor)
+        self.sound_combo.setStyleSheet(
+            "QComboBox {"
+            " color: #D7E8F4; background: #071016;"
+            " border: 1px solid #087F9C; border-radius: 5px;"
+            " padding: 5px 9px; font-weight: 700;"
+            "}"
+            "QComboBox:hover { border: 1px solid #00E5FF; }"
+            "QComboBox QAbstractItemView {"
+            " color: #D7E8F4; background: #090C14;"
+            " selection-background-color: #171326;"
+            " selection-color: #00E5FF;"
+            " border: 1px solid #087F9C;"
+            "}"
+        )
+        self.sound_combo.currentIndexChanged.connect(
+            self._sound_selection_changed
+        )
+
+        self.sound_profile_state = QLabel("PROFILE")
+        self.sound_profile_state.setMinimumWidth(85)
+        self.sound_profile_state.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+        self.sound_profile_state.setStyleSheet(
+            "color: #6E8194; font-size: 9px; font-weight: 900;"
+        )
+
+        sound_row.addWidget(sound_label)
+        sound_row.addWidget(self.sound_combo, 1)
+        sound_row.addWidget(self.sound_profile_state)
+        audio_card.add_layout(sound_row)
 
         surround_row = QHBoxLayout()
 
@@ -451,9 +549,13 @@ class ProfilesPage(QWidget):
         )
 
         self.lfe_gain_slider = QSlider(Qt.Horizontal)
+        self.lfe_gain_slider.setObjectName("profileAudioSlider")
         self.lfe_gain_slider.setRange(0, 12)
         self.lfe_gain_slider.setSingleStep(1)
         self.lfe_gain_slider.setPageStep(1)
+        self.lfe_gain_slider.setMinimumHeight(32)
+        self.lfe_gain_slider.setCursor(Qt.PointingHandCursor)
+        self._style_profile_audio_slider(self.lfe_gain_slider, 0)
         self.lfe_gain_slider.setToolTip(
             "0 bis +12 dB – steuert den zusätzlichen Bassanteil im 7.1-LFE-Zweig live, ohne die Audiokette neu zu starten."
         )
@@ -619,40 +721,55 @@ class ProfilesPage(QWidget):
 
             self.effect_combo.setCurrentText(effect)
 
-            self.brightness_slider.setValue(
-                max(
-                    0,
-                    min(
-                        100,
-                        int(profile.rgb.brightness),
-                    ),
-                )
+            brightness_value = max(
+                0,
+                min(100, int(profile.rgb.brightness)),
+            )
+            self.brightness_slider.setValue(brightness_value)
+            self._style_profile_audio_slider(
+                self.brightness_slider,
+                brightness_value,
             )
 
             self._update_eq_summary(profile)
 
-            self.sidetone_slider.setValue(
-                max(
-                    0,
-                    min(
-                        100,
-                        int(profile.sidetone),
-                    ),
-                )
+            sidetone_value = max(
+                0,
+                min(100, int(profile.sidetone)),
             )
+            self.sidetone_slider.setValue(sidetone_value)
+            self._style_profile_audio_slider(
+                self.sidetone_slider,
+                sidetone_value,
+            )
+
+            microphone_boost_value = max(
+                0,
+                min(100, int(getattr(profile, "microphone_boost_percent", 0))),
+            )
+            microphone_boost_value = int(
+                round(microphone_boost_value / 5) * 5
+            )
+            self.microphone_boost_slider.setValue(microphone_boost_value)
+            self._style_profile_audio_slider(
+                self.microphone_boost_slider,
+                microphone_boost_value,
+            )
+
+            self._load_sound_selection(profile)
 
             self.surround_button.setChecked(
                 bool(profile.surround.enabled)
             )
 
-            self.lfe_gain_slider.setValue(
-                max(
-                    0,
-                    min(
-                        12,
-                        int(round(float(profile.surround.lfe_gain))),
-                    ),
-                )
+            lfe_value = max(
+                0,
+                min(12, int(round(float(profile.surround.lfe_gain)))),
+            )
+            self.lfe_gain_slider.setValue(lfe_value)
+            self._style_profile_audio_slider(
+                self.lfe_gain_slider,
+                round((lfe_value / 12.0) * 100),
             )
 
             self._update_surround_button()
@@ -751,6 +868,15 @@ class ProfilesPage(QWidget):
             f"{profile.sidetone} %"
         )
 
+        microphone_boost_percent = max(
+            0,
+            min(100, int(getattr(profile, "microphone_boost_percent", 0))),
+        )
+        microphone_boost_db = microphone_boost_percent / 10.0
+        self.microphone_boost_value.setText(
+            f"+{microphone_boost_db:.1f} dB"
+        )
+
         self.lfe_gain_value.setText(
             f"+{float(profile.surround.lfe_gain):g} dB"
         )
@@ -777,6 +903,70 @@ class ProfilesPage(QWidget):
         self.eq_summary.setText(
             f"10-BAND EQ // {nonzero}/10 CUSTOM BANDS\n"
             "EDIT EQ SETTINGS ON AUDIO → EQUALIZER"
+        )
+
+    # ============================================================
+    # PROFILE AUDIO SLIDER STYLE
+    # ============================================================
+
+    @classmethod
+    def _profile_slider_color(cls, percent):
+        """Return the same green-to-red accent used by the Sidetone page."""
+        position = max(0.0, min(1.0, int(percent) / 100.0))
+        for index in range(len(PROFILE_SLIDER_COLORS) - 1):
+            start_pos, start_hex = PROFILE_SLIDER_COLORS[index]
+            end_pos, end_hex = PROFILE_SLIDER_COLORS[index + 1]
+            if position <= end_pos:
+                span = end_pos - start_pos
+                ratio = 0.0 if span <= 0 else (position - start_pos) / span
+                start = QColor(start_hex)
+                end = QColor(end_hex)
+                red = round(start.red() + (end.red() - start.red()) * ratio)
+                green = round(start.green() + (end.green() - start.green()) * ratio)
+                blue = round(start.blue() + (end.blue() - start.blue()) * ratio)
+                return QColor(red, green, blue).name()
+        return PROFILE_SLIDER_COLORS[-1][1]
+
+    @classmethod
+    def _profile_slider_gradient(cls):
+        stops = " ".join(
+            f"stop:{position:.2f} {color}"
+            for position, color in PROFILE_SLIDER_COLORS
+        )
+        return f"qlineargradient(x1:0, y1:0, x2:1, y2:0, {stops})"
+
+    def _style_profile_audio_slider(self, slider, percent):
+        """Use one consistent filled-track design for Brightness and audio controls."""
+        handle_color = self._profile_slider_color(percent)
+        gradient = self._profile_slider_gradient()
+        slider.setStyleSheet(
+            f"""
+            QSlider::groove:horizontal {{
+                height: 8px;
+                background: #071017;
+                border: 1px solid #0b5164;
+                border-radius: 4px;
+            }}
+            QSlider::sub-page:horizontal {{
+                background: {gradient};
+                border-radius: 4px;
+            }}
+            QSlider::add-page:horizontal {{
+                background: #071017;
+                border-radius: 4px;
+            }}
+            QSlider::handle:horizontal {{
+                width: 18px;
+                height: 18px;
+                margin: -6px 0;
+                background: {handle_color};
+                border: 2px solid #e8faff;
+                border-radius: 10px;
+            }}
+            QSlider::handle:horizontal:hover {{
+                border: 2px solid #ffffff;
+            }}
+            """
         )
 
     # ============================================================
@@ -862,6 +1052,7 @@ class ProfilesPage(QWidget):
         self.brightness_value.setText(
             f"{value} %"
         )
+        self._style_profile_audio_slider(self.brightness_slider, value)
 
         self._apply_lighting_if_active(profile)
 
@@ -938,6 +1129,149 @@ class ProfilesPage(QWidget):
         self.sidetone_value.setText(
             f"{value} %"
         )
+        self._style_profile_audio_slider(self.sidetone_slider, value)
+
+        # Editing an inactive profile must not alter the connected headset.
+        if profile is self.profile_manager.current_profile:
+            self.sidetone_changed.emit(profile, int(value))
+
+    def _microphone_boost_changed(self, value):
+        if self._loading:
+            return
+
+        profile = self._selected_profile
+        if profile is None:
+            return
+
+        try:
+            percent = int(value)
+        except (TypeError, ValueError):
+            return
+
+        percent = max(0, min(100, int(round(percent / 5) * 5)))
+        if percent != self.microphone_boost_slider.value():
+            self.microphone_boost_slider.blockSignals(True)
+            self.microphone_boost_slider.setValue(percent)
+            self.microphone_boost_slider.blockSignals(False)
+
+        self.profile_manager.update_microphone_boost(
+            percent,
+            profile=profile,
+        )
+
+        self.microphone_boost_value.setText(
+            f"+{percent / 10.0:.1f} dB"
+        )
+        self._style_profile_audio_slider(
+            self.microphone_boost_slider,
+            percent,
+        )
+
+        # Editing an inactive profile only saves its value. The active
+        # headset receives the new gain only when that profile is activated.
+        if profile is self.profile_manager.current_profile:
+            self.microphone_boost_changed.emit(profile, percent)
+
+    def _load_sound_selection(self, profile):
+        """Show this profile's saved sound pack without changing it."""
+        self.sound_combo.blockSignals(True)
+        try:
+            self.sound_combo.clear()
+            packs = self.sound_library.list_sounds()
+
+            for pack in packs:
+                origin = "BUILT-IN" if pack.built_in else "CUSTOM"
+                suffix = "" if pack.available else "  [FILES MISSING]"
+                self.sound_combo.addItem(
+                    f"{pack.name}  ·  {origin}{suffix}",
+                    pack.sound_id,
+                )
+
+            selected_id = str(getattr(profile, "sound_id", "") or "")
+            selected_index = self.sound_combo.findData(selected_id)
+
+            if selected_index < 0 and selected_id:
+                self.sound_combo.addItem(
+                    f"Unknown sound  ·  {selected_id}",
+                    selected_id,
+                )
+                selected_index = self.sound_combo.count() - 1
+
+            if selected_index >= 0:
+                self.sound_combo.setCurrentIndex(selected_index)
+            elif self.sound_combo.count() > 0:
+                self.sound_combo.setCurrentIndex(0)
+
+            is_active = profile is self.profile_manager.current_profile
+            self.sound_profile_state.setText(
+                "● ACTIVE" if is_active else "PROFILE ONLY"
+            )
+            self.sound_profile_state.setStyleSheet(
+                "color: #39FF88; font-size: 9px; font-weight: 900;"
+                if is_active
+                else "color: #6E8194; font-size: 9px; font-weight: 900;"
+            )
+
+            selected_pack = self.sound_library.get_sound(selected_id)
+            if selected_pack is None or not selected_pack.available:
+                self.sound_combo.setToolTip(
+                    "Die gespeicherte Soundauswahl ist nicht verfügbar. "
+                    "Bitte Sounddateien installieren oder ein anderes Paket wählen."
+                )
+            else:
+                self.sound_combo.setToolTip(
+                    f"{selected_pack.name} — wird für dieses Profil verwendet."
+                )
+        except Exception as exc:
+            self.sound_combo.clear()
+            self.sound_combo.addItem("SOUND LIBRARY ERROR")
+            self.sound_combo.setToolTip(str(exc))
+        finally:
+            self.sound_combo.blockSignals(False)
+
+    def refresh_sound_library(self):
+        """Refresh sound choices after a pack was imported or deleted."""
+        profile = self._selected_profile
+        if profile is not None:
+            self._load_sound_selection(profile)
+
+    def _sound_selection_changed(self, index):
+        if self._loading or index < 0:
+            return
+
+        profile = self._selected_profile
+        if profile is None:
+            return
+
+        sound_id = self.sound_combo.itemData(index)
+        if not isinstance(sound_id, str) or not sound_id.strip():
+            return
+
+        pack = self.sound_library.get_sound(sound_id)
+        if pack is None or not pack.available:
+            return
+
+        try:
+            self.profile_manager.update_sound(
+                sound_id,
+                profile=profile,
+            )
+        except (AttributeError, TypeError, ValueError, RuntimeError) as exc:
+            print("[CyberDaemon] Could not save profile sound:", exc)
+            return
+
+        is_active = profile is self.profile_manager.current_profile
+        self.sound_profile_state.setText(
+            "● ACTIVE" if is_active else "PROFILE ONLY"
+        )
+        self.sound_profile_state.setStyleSheet(
+            "color: #39FF88; font-size: 9px; font-weight: 900;"
+            if is_active
+            else "color: #6E8194; font-size: 9px; font-weight: 900;"
+        )
+
+        if is_active:
+            self.sound_changed.emit(profile, sound_id)
 
     def _surround_changed(self, checked):
         if self._loading:
@@ -980,6 +1314,10 @@ class ProfilesPage(QWidget):
 
         self.lfe_gain_value.setText(
             f"+{gain:g} dB"
+        )
+        self._style_profile_audio_slider(
+            self.lfe_gain_slider,
+            round((value / 12.0) * 100),
         )
 
         # Only the active profile may change the live audio chain.

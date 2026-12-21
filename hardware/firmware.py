@@ -1,7 +1,12 @@
 from __future__ import annotations
 
+import base64
+import hashlib
+import io
+import json
 import re
 import webbrowser
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -17,6 +22,9 @@ CORSAIR_API_URL = (
 HS80_MAX_RECEIVER_ID = (
     "hs80-max-wireless-receiver_1b1c_0a97"
 )
+HS80_MAX_HEADSET_ID = (
+    "hs80-max-wireless_1b1c_0a96"
+)
 
 # Version/package metadata confirmed from the Corsair Web Updater.
 HS80_MAX_RECEIVER_FW_URL = (
@@ -31,6 +39,20 @@ HS80_MAX_RECEIVER_DEVICE_URL = (
     CORSAIR_API_URL
     + "manifests/"
     + HS80_MAX_RECEIVER_ID
+    + "_manifest.json"
+)
+
+HS80_MAX_HEADSET_FW_URL = (
+    CORSAIR_API_URL
+    + "fw/"
+    + HS80_MAX_HEADSET_ID
+    + ".json"
+)
+
+HS80_MAX_HEADSET_DEVICE_URL = (
+    CORSAIR_API_URL
+    + "manifests/"
+    + HS80_MAX_HEADSET_ID
     + "_manifest.json"
 )
 
@@ -66,8 +88,8 @@ class FirmwareManager:
       - version comparison helpers
       - safe access to Corsair's official web updater
 
-    The real Corsair firmware download/flash protocol will be attached
-    after the WebHID updater has been fully reverse-engineered.
+    The official headset package can be downloaded and integrity-checked
+    in memory. Firmware flashing remains deliberately unimplemented.
     """
 
     def __init__(
@@ -89,7 +111,7 @@ class FirmwareManager:
         """Return the latest firmware versions advertised by Corsair."""
 
         return {
-            "headset": None,
+            "headset": self.get_latest_headset_firmware(),
             "receiver": self.get_latest_receiver_firmware(),
         }
 
@@ -104,7 +126,6 @@ class FirmwareManager:
     ):
         """Fetch a public Corsair firmware JSON document."""
 
-        import json
         from urllib.request import Request, urlopen
 
         request = Request(
@@ -235,6 +256,263 @@ class FirmwareManager:
             print(
                 "[CyberDaemon Firmware] "
                 "Receiver package metadata failed:",
+                exc,
+            )
+            return None
+
+    def get_latest_headset_firmware(
+        self,
+    ) -> str | None:
+        """Read the headset latest version from Corsair's package JSON."""
+
+        try:
+            data = self._fetch_json(
+                HS80_MAX_HEADSET_FW_URL
+            )
+
+            package = (
+                data
+                .get("packages", {})
+                .get("hs80_max_wireless")
+            )
+
+            if not isinstance(package, dict):
+                raise ValueError(
+                    "HS80 MAX headset package missing "
+                    "in Corsair firmware JSON."
+                )
+
+            version = (
+                package
+                .get("provides", {})
+                .get("application")
+            )
+
+            if not isinstance(version, str):
+                raise ValueError(
+                    "Headset application version missing "
+                    "from Corsair firmware JSON."
+                )
+
+            version = version.strip()
+
+            if self._parse_version(version) is None:
+                raise ValueError(
+                    f"Invalid headset firmware version: {version}"
+                )
+
+            self.headset_info.latest = version
+            self.headset_info.error = None
+            self.headset_info.status = "LATEST READ"
+            return version
+
+        except Exception as exc:
+            self.headset_info.error = str(exc)
+            self.headset_info.status = "LATEST READ FAILED"
+            print(
+                "[CyberDaemon Firmware] "
+                "Headset metadata read failed:",
+                exc,
+            )
+            return None
+
+    def get_headset_package_metadata(
+        self,
+    ) -> dict[str, Any] | None:
+        """Return the headset package metadata advertised by Corsair."""
+
+        try:
+            data = self._fetch_json(
+                HS80_MAX_HEADSET_FW_URL
+            )
+            package = (
+                data
+                .get("packages", {})
+                .get("hs80_max_wireless")
+            )
+
+            if not isinstance(package, dict):
+                raise ValueError(
+                    "HS80 MAX headset package missing "
+                    "in Corsair firmware JSON."
+                )
+
+            provides = package.get("provides", {})
+            if not isinstance(provides, dict):
+                raise ValueError("Invalid headset package version metadata.")
+
+            return {
+                "version": provides.get("application"),
+                "release_date": package.get("release-date"),
+                "source": package.get("source"),
+                "integrity": package.get("integrity"),
+                "fw_config_url": HS80_MAX_HEADSET_DEVICE_URL,
+            }
+
+        except Exception as exc:
+            self.headset_info.error = str(exc)
+            print(
+                "[CyberDaemon Firmware] "
+                "Headset package metadata failed:",
+                exc,
+            )
+            return None
+
+    @staticmethod
+    def _verify_sha512_sri(
+        content: bytes,
+        integrity: str,
+    ) -> bool:
+        """Verify bytes against a SHA-512 Subresource Integrity value."""
+
+        if not isinstance(integrity, str):
+            return False
+
+        algorithm, separator, expected = integrity.partition("-")
+        if not separator or algorithm.lower() != "sha512" or not expected:
+            return False
+
+        try:
+            expected_bytes = base64.b64decode(
+                expected,
+                validate=True,
+            )
+        except (ValueError, base64.binascii.Error):
+            return False
+
+        actual_bytes = hashlib.sha512(content).digest()
+        return actual_bytes == expected_bytes
+
+    @staticmethod
+    def _download_bytes(
+        url: str,
+        timeout: float = 30.0,
+    ) -> bytes:
+        """Download a firmware package without writing it to disk."""
+
+        from urllib.request import Request, urlopen
+
+        request = Request(
+            url,
+            headers={
+                "User-Agent": "CyberDaemon/1.0 (HS80 MAX Firmware Check)",
+                "Referer": "https://www.corsair.com/firmware-updater/index.html",
+                "Accept": "application/zip, application/octet-stream",
+            },
+        )
+        with urlopen(request, timeout=timeout) as response:
+            return response.read()
+
+    def download_and_validate_headset_package(
+        self,
+    ) -> dict[str, Any] | None:
+        """Download and validate Corsair's headset ZIP and its firmware BIN.
+
+        This method only downloads data into memory. It does not send any
+        command to the headset or receiver and cannot start a flash operation.
+        """
+
+        metadata = self.get_headset_package_metadata()
+        if not metadata:
+            return None
+
+        source = metadata.get("source")
+        if not isinstance(source, str) or not source or "/" in source or "\\" in source:
+            self.headset_info.error = "Invalid headset firmware package filename."
+            return None
+
+        zip_integrity = metadata.get("integrity")
+        if not isinstance(zip_integrity, str):
+            self.headset_info.error = "Headset ZIP integrity value is missing."
+            return None
+
+        try:
+            package_url = CORSAIR_API_URL + "fw/" + source
+            archive_bytes = self._download_bytes(package_url)
+
+            if not self._verify_sha512_sri(archive_bytes, zip_integrity):
+                raise ValueError("Headset firmware ZIP SHA-512 validation failed.")
+
+            with zipfile.ZipFile(io.BytesIO(archive_bytes), "r") as archive:
+                names = archive.namelist()
+                json_names = [
+                    name for name in names
+                    if name.lower().endswith(".json")
+                    and "/" not in name
+                    and "\\" not in name
+                ]
+
+                matched = None
+                for json_name in json_names:
+                    try:
+                        entry = json.loads(archive.read(json_name).decode("utf-8"))
+                    except (UnicodeDecodeError, json.JSONDecodeError):
+                        continue
+
+                    firmware = entry.get("firmware", {})
+                    device_id = firmware.get("device-id", {})
+                    vid = str(device_id.get("vid", "")).lower().removeprefix("0x")
+                    pid = str(device_id.get("pid", "")).lower().removeprefix("0x")
+                    if vid.zfill(4) == "1b1c" and pid.zfill(4) == "0a96":
+                        matched = (json_name, firmware)
+                        break
+
+                if matched is None:
+                    raise ValueError(
+                        "Firmware ZIP does not contain the HS80 MAX headset device ID."
+                    )
+
+                manifest_name, firmware = matched
+                if firmware.get("protocol") != "bragi":
+                    raise ValueError("Unsupported headset firmware protocol in package.")
+
+                binary_name = firmware.get("source")
+                binary_integrity = firmware.get("integrity")
+                package_version = (
+                    firmware.get("provides", {}).get("application")
+                )
+
+                if (
+                    not isinstance(binary_name, str)
+                    or not binary_name
+                    or "/" in binary_name
+                    or "\\" in binary_name
+                ):
+                    raise ValueError("Invalid firmware binary filename in package.")
+
+                if not isinstance(binary_integrity, str):
+                    raise ValueError("Firmware binary SHA-512 value is missing.")
+
+                if package_version != metadata.get("version"):
+                    raise ValueError(
+                        "Headset firmware version does not match Corsair metadata."
+                    )
+
+                if binary_name not in names:
+                    raise ValueError("Firmware binary is missing from the ZIP archive.")
+
+                firmware_bytes = archive.read(binary_name)
+                if not self._verify_sha512_sri(
+                    firmware_bytes,
+                    binary_integrity,
+                ):
+                    raise ValueError("Headset firmware BIN SHA-512 validation failed.")
+
+            self.headset_info.error = None
+            return {
+                **metadata,
+                "package_url": package_url,
+                "manifest_name": manifest_name,
+                "firmware_filename": binary_name,
+                "firmware_bytes": firmware_bytes,
+                "validated": True,
+            }
+
+        except Exception as exc:
+            self.headset_info.error = str(exc)
+            print(
+                "[CyberDaemon Firmware] "
+                "Headset firmware package validation failed:",
                 exc,
             )
             return None
@@ -396,82 +674,100 @@ class FirmwareManager:
     # CURRENT VERSIONS
     # =========================================================
 
-    def read_headset_version(self) -> str | None:
-        """Read the already-supported HS80 MAX headset firmware."""
+    @staticmethod
+    def _parse_bragi_firmware_response(
+        response: bytes | bytearray | None,
+        expected_child_id: int,
+    ) -> str | None:
+        """Parse a confirmed HS80 MAX Bragi GET firmware-version response.
 
-        if self.headset is None:
-            self.headset_info.error = (
-                "HS80 headset is not connected."
-            )
+        Response layout:
+            [0] report ID (0x01)
+            [1] child ID
+            [2] command (GET = 0x02)
+            [3] status (0x00 = success)
+            [4] major
+            [5] minor
+            [6:8] patch, little-endian 16-bit
+        """
+        if not isinstance(response, (bytes, bytearray)) or len(response) < 8:
+            return None
+
+        if response[0] != 0x01:
+            return None
+        if response[1] != expected_child_id:
+            return None
+        if response[2] != 0x02 or response[3] != 0x00:
+            return None
+
+        major = response[4]
+        minor = response[5]
+        patch = response[6] | (response[7] << 8)
+        return f"{major}.{minor}.{patch}"
+
+    def read_headset_version(self) -> str | None:
+        """Read headset firmware through the receiver's Bragi subdevice."""
+        if self.receiver is None:
+            self.headset_info.error = "Wireless receiver is not connected."
+            self.headset_info.status = "READ FAILED"
             return None
 
         try:
-            version = self.headset.get_firmware()
+            response = self.receiver.bragi_transfer(
+                0x02,
+                0x0013,
+                device_address=1,
+            )
+            version = self._parse_bragi_firmware_response(
+                response,
+                expected_child_id=1,
+            )
+            if version is None:
+                raise ValueError(
+                    "No valid headset firmware response received from Bragi subdevice 1."
+                )
 
         except Exception as exc:
             self.headset_info.error = str(exc)
             self.headset_info.status = "READ FAILED"
             return None
 
-        if version:
-            self.headset_info.current = str(version)
-            self.headset_info.status = "CURRENT READ"
-
-        return self.headset_info.current
+        self.headset_info.current = version
+        self.headset_info.error = None
+        self.headset_info.status = "CURRENT READ"
+        return version
 
     def read_receiver_version(self) -> str | None:
-        """
-        Read receiver firmware.
-
-        receiver.read_firmware() is already present in the project.
-        Its response format is intentionally parsed conservatively here;
-        no guessed receiver version is written into the UI.
-        """
-
+        """Read receiver firmware through Bragi device address 0."""
         if self.receiver is None:
-            self.receiver_info.error = (
-                "Wireless receiver is not connected."
-            )
+            self.receiver_info.error = "Wireless receiver is not connected."
+            self.receiver_info.status = "READ FAILED"
             return None
 
         try:
-            response = self.receiver.read_firmware()
+            response = self.receiver.bragi_transfer(
+                0x02,
+                0x0013,
+                device_address=0,
+            )
+            version = self._parse_bragi_firmware_response(
+                response,
+                expected_child_id=0,
+            )
+            if version is None:
+                raise ValueError(
+                    "No valid receiver firmware response received from Bragi device 0."
+                )
 
         except Exception as exc:
             self.receiver_info.error = str(exc)
             self.receiver_info.status = "READ FAILED"
             return None
 
-        version = self._parse_receiver_response(
-            response
-        )
-
-        if version:
-            self.receiver_info.current = version
-            self.receiver_info.status = "CURRENT READ"
-        else:
-            self.receiver_info.status = "NOT AVAILABLE"
-
-        return self.receiver_info.current
-
-    @staticmethod
-    def _parse_receiver_response(
-        response: bytes | None,
-    ) -> str | None:
-        """
-        Parse a receiver firmware response only when its structure is known.
-
-        We currently do not have a confirmed HS80 MAX receiver response
-        layout, so this method intentionally returns None instead of
-        inventing a version from arbitrary HID bytes.
-        """
-
-        if not response:
-            return None
-
-        # Kept as the single isolated parser so the real receiver response
-        # format can be added after we capture/confirm it from Corsair.
-        return None
+        self.receiver_info.current = version
+        self.receiver_info.error = None
+        self.receiver_info.status = "CURRENT READ"
+        return version
 
     def read_current_versions(self):
         """Read both components without performing any update."""
@@ -493,15 +789,18 @@ class FirmwareManager:
         """
         Compare known latest-version metadata with current versions.
 
-        The latest-version values are optional until the Corsair metadata
-        endpoint is identified. This keeps the UI functional without
-        pretending a guessed endpoint is authoritative.
+        Missing version arguments are filled from Corsair's public metadata
+        endpoints for the HS80 MAX headset and wireless receiver.
         """
 
         if headset_latest:
             self.headset_info.latest = str(
                 headset_latest
             )
+        else:
+            headset_latest = self.get_latest_headset_firmware()
+            if headset_latest:
+                self.headset_info.latest = headset_latest
 
         if receiver_latest:
             self.receiver_info.latest = str(

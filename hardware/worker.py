@@ -5,7 +5,9 @@ import json
 import math
 import os
 import subprocess
+import struct
 import time
+import wave
 from pathlib import Path
 from queue import Empty, Queue
 
@@ -15,7 +17,11 @@ from PySide6.QtCore import QThread, Signal
 
 from .hid import HS80HID
 from .receiver import HS80Receiver
-from .headset import CMD_SLEEP, HEADSET_ENDPOINT, HS80Headset
+from .headset import HEADSET_ENDPOINT, HS80Headset
+from .microphone_boost import (
+    MicrophoneBoostError,
+    PipeWireMicrophoneBoost,
+)
 
 
 class HardwareWorker(QThread):
@@ -30,21 +36,47 @@ class HardwareWorker(QThread):
     EFFECT_FRAME_MS = 40
     PRESENCE_CHECK_MS = 1000
     PRESENCE_FAIL_LIMIT = 2
+    RECEIVER_INIT_RETRY_MS = 3000
 
     def __init__(self, parent=None):
         super().__init__(parent)
 
         self.receiver = HS80Receiver()
         self.headset: HS80Headset | None = None
+        self._receiver_initialized = False
+        self._last_receiver_init_attempt = 0.0
 
         self._input_device = None
         self._input_path = None
 
         self._running = True
         self._commands = Queue()
+        # A queued timer command is valid only while its generation is current.
+        # This prevents an older selection from being applied after a newer one.
+        self._sleep_timer_generation = 0
 
         self._state_path = self._get_hardware_state_path()
         self._hardware_state = self._load_hardware_state()
+
+        self.microphone_boost = PipeWireMicrophoneBoost(
+            base_volume=self._hardware_state.get("microphone_base_volume"),
+            base_device_serial=self._hardware_state.get(
+                "microphone_device_serial"
+            ),
+        )
+        self._microphone_boost_generation = 0
+        self._microphone_boost_retry_pending = False
+        self._microphone_boost_last_retry = 0.0
+
+        saved_microphone_boost = int(
+            self._hardware_state.get("microphone_boost_percent", 0)
+        )
+        if saved_microphone_boost > 0:
+            self._commands.put((
+                "microphone_boost",
+                saved_microphone_boost,
+                self._microphone_boost_generation,
+            ))
 
         self._headset_online = bool(
             self._hardware_state.get("headset_online", False)
@@ -65,6 +97,9 @@ class HardwareWorker(QThread):
             "mic_active_color": "#FFFFFF",
         }
         self._microphone_muted = False
+        # Do not play a feedback tone until the current physical mic state
+        # has been established. This prevents a false beep during startup.
+        self._microphone_state_known = False
 
         self._effect_started = time.monotonic()
 
@@ -92,6 +127,9 @@ class HardwareWorker(QThread):
             "auto_power_off": True,
             "sleep_timer": 1,
             "saved_sleep_timer": 1,
+            "microphone_boost_percent": 0,
+            "microphone_base_volume": None,
+            "microphone_device_serial": None,
         }
 
         try:
@@ -146,6 +184,34 @@ class HardwareWorker(QThread):
             state["sleep_timer"] = (
                 active_timer
                 if state["auto_power_off"]
+                else None
+            )
+
+            try:
+                microphone_boost = int(
+                    state.get("microphone_boost_percent", 0)
+                )
+            except (TypeError, ValueError):
+                microphone_boost = 0
+
+            microphone_boost = max(0, min(100, microphone_boost))
+            microphone_boost = int(
+                round(microphone_boost / 5) * 5
+            )
+            state["microphone_boost_percent"] = microphone_boost
+
+            try:
+                base_volume = float(state.get("microphone_base_volume"))
+                if not math.isfinite(base_volume) or base_volume <= 0.0:
+                    base_volume = None
+            except (TypeError, ValueError):
+                base_volume = None
+            state["microphone_base_volume"] = base_volume
+
+            device_serial = state.get("microphone_device_serial")
+            state["microphone_device_serial"] = (
+                str(device_serial).strip()
+                if device_serial is not None and str(device_serial).strip()
                 else None
             )
             return state
@@ -237,6 +303,31 @@ class HardwareWorker(QThread):
     def set_sidetone(self, value):
         """Queue HS80 MAX hardware sidetone level."""
         self._commands.put(("sidetone", int(value)))
+
+    def set_microphone_boost(self, percent):
+        """Queue the HS80 MAX PipeWire microphone boost (0..100%)."""
+        try:
+            value = int(percent)
+        except (TypeError, ValueError):
+            return
+
+        value = max(0, min(100, value))
+        value = int(round(value / 5) * 5)
+
+        self._hardware_state["microphone_boost_percent"] = value
+        self._save_hardware_state()
+
+        self._microphone_boost_generation += 1
+        self._commands.put((
+            "microphone_boost",
+            value,
+            self._microphone_boost_generation,
+        ))
+
+    def get_microphone_boost(self):
+        """Return the currently saved microphone boost percentage."""
+        return int(self._hardware_state.get("microphone_boost_percent", 0))
+
     def set_auto_power_off(self, enabled):
         """Queue HS80 MAX automatic power-off enable/disable."""
 
@@ -266,9 +357,14 @@ class HardwareWorker(QThread):
 
         self._save_hardware_state()
 
-        # The HS80 MAX keeps an already-started sleep timer running even
-        # after auto power-off is disabled. Clear the hardware timer first
-        # so OFF really means that no shutdown timer remains active.
+        # Invalidate any timer command that has not yet been processed.
+        # When power-off is disabled, an older queued timer must not restart it.
+        if not enabled:
+            self._sleep_timer_generation += 1
+
+        # When switching OFF, stop the currently running hardware timer
+        # first. Then send DISABLED, matching the required OFF transition:
+        # clear the active timeout before changing the power-off mode.
         if not enabled:
             self._commands.put(("sleep_timer_clear",))
 
@@ -285,11 +381,13 @@ class HardwareWorker(QThread):
         # Always remember the user's selected timer. It becomes
         # the active timer only while Auto Power-Off is enabled.
         self._hardware_state["saved_sleep_timer"] = minutes
+        self._sleep_timer_generation += 1
+        generation = self._sleep_timer_generation
 
         if self._hardware_state.get("auto_power_off", True):
             self._hardware_state["sleep_timer"] = minutes
             self._save_hardware_state()
-            self._commands.put(("sleep_timer", minutes))
+            self._commands.put(("sleep_timer", minutes, generation))
         else:
             self._hardware_state["sleep_timer"] = None
             self._save_hardware_state()
@@ -360,6 +458,23 @@ class HardwareWorker(QThread):
             elif command[0] == "volume":
                 self._set_system_volume(command[1])
 
+            elif command[0] == "microphone_boost":
+                percent = int(command[1])
+                generation = (
+                    int(command[2])
+                    if len(command) > 2
+                    else self._microphone_boost_generation
+                )
+
+                if generation != self._microphone_boost_generation:
+                    print(
+                        "[HS80 MIC] Skipping outdated boost command:",
+                        f"{percent}%",
+                    )
+                    continue
+
+                self._apply_microphone_boost(percent)
+
             elif command[0] == "sidetone":
                 value = max(0, min(100, int(command[1])))
 
@@ -388,15 +503,13 @@ class HardwareWorker(QThread):
                     )
                     continue
 
-                response = self.receiver.transfer(
-                    HEADSET_ENDPOINT,
-                    CMD_SLEEP + (0).to_bytes(4, "little"),
-                )
+                success = self.headset.clear_sleep_timer()
 
-                if response is not None:
-                    print("[HS80 SLEEP] Hardware timer cleared.")
-                else:
-                    print("[HS80 SLEEP] Hardware timer clear failed.")
+                if not success:
+                    print(
+                        "[HS80 SLEEP] Hardware timer clear was not "
+                        "confirmed by the firmware."
+                    )
 
             elif command[0] == "auto_power_off":
                 enabled = bool(command[1])
@@ -422,11 +535,55 @@ class HardwareWorker(QThread):
 
             elif command[0] == "sleep_timer":
                 minutes = int(command[1])
+                generation = (
+                    int(command[2])
+                    if len(command) > 2
+                    else self._sleep_timer_generation
+                )
+
+                # The user may have selected another timeout while this
+                # command was waiting in the queue. Never apply stale values.
+                if generation != self._sleep_timer_generation:
+                    print(
+                        "[HS80 SLEEP] Skipping outdated timer command:",
+                        f"{minutes} min",
+                    )
+                    continue
 
                 if self.headset is None or not self._headset_online:
                     print(
                         "[HS80 SLEEP] Cannot apply timer: "
                         "headset not connected."
+                    )
+                    continue
+
+                # Re-check the current application setting for every timer
+                # change and re-apply the power-off mode before sending the
+                # new timeout. This mirrors the startup sequence.
+                auto_power_off_enabled = bool(
+                    self._hardware_state.get("auto_power_off", True)
+                )
+
+                print(
+                    "[HS80 SLEEP] Auto power-off status before timer:",
+                    "Enabled" if auto_power_off_enabled else "Disabled",
+                )
+
+                mode_success = self.headset.set_auto_power_off(
+                    auto_power_off_enabled
+                )
+
+                if not mode_success:
+                    print(
+                        "[HS80 SLEEP] Could not confirm auto power-off "
+                        "mode; timer was not changed."
+                    )
+                    continue
+
+                if not auto_power_off_enabled:
+                    print(
+                        "[HS80 SLEEP] Timer not applied because "
+                        "auto power-off is disabled."
                     )
                     continue
 
@@ -442,6 +599,75 @@ class HardwareWorker(QThread):
                         f"[HS80 SLEEP] Timer apply failed: "
                         f"{minutes} min"
                     )
+    # =========================================================
+    # MICROPHONE BOOST
+    # =========================================================
+
+    def _apply_microphone_boost(self, percent):
+        """Apply the saved boost to the dynamically detected HS80 MAX source."""
+        percent = max(0, min(100, int(percent)))
+        percent = int(round(percent / 5) * 5)
+
+        try:
+            state = self.microphone_boost.set_boost_percent(percent)
+            base_state = self.microphone_boost.current_base_state()
+
+            self._hardware_state["microphone_base_volume"] = (
+                base_state.get("microphone_base_volume")
+            )
+            self._hardware_state["microphone_device_serial"] = (
+                base_state.get("microphone_device_serial")
+            )
+            self._save_hardware_state()
+
+            self._microphone_boost_retry_pending = False
+            print(
+                "[HS80 MIC] Boost applied:",
+                f"+{state.db:.1f} dB",
+                f"({state.percent}%)",
+                f"source={state.node_id}",
+            )
+            return True
+
+        except MicrophoneBoostError as exc:
+            self._microphone_boost_retry_pending = percent > 0
+            self._microphone_boost_last_retry = time.monotonic()
+            print("[HS80 MIC] Boost could not be applied:", exc)
+            return False
+
+    def _retry_microphone_boost(self):
+        """Retry a saved non-zero boost after PipeWire device initialization."""
+        if not self._microphone_boost_retry_pending:
+            return
+
+        percent = int(
+            self._hardware_state.get("microphone_boost_percent", 0)
+        )
+        if percent <= 0:
+            self._microphone_boost_retry_pending = False
+            return
+
+        now = time.monotonic()
+        if now - self._microphone_boost_last_retry < 3.0:
+            return
+
+        self._microphone_boost_last_retry = now
+        self._apply_microphone_boost(percent)
+
+    def _queue_microphone_boost_restore(self):
+        """Queue the saved boost after the headset reconnects."""
+        percent = int(
+            self._hardware_state.get("microphone_boost_percent", 0)
+        )
+        if percent <= 0:
+            return
+
+        self._commands.put((
+            "microphone_boost",
+            percent,
+            self._microphone_boost_generation,
+        ))
+
     # =========================================================
     # SYSTEM VOLUME
     # =========================================================
@@ -692,18 +918,182 @@ class HardwareWorker(QThread):
             self.volume_changed.emit(value)
 
     # =========================================================
+    # MICROPHONE BOOM SYNTH FEEDBACK
+    # =========================================================
+
+    @staticmethod
+    def _microphone_feedback_cache_dir() -> Path:
+        """Return a per-user cache directory for the short feedback tones."""
+
+        cache_home = os.environ.get("XDG_CACHE_HOME")
+        if cache_home:
+            base = Path(cache_home).expanduser()
+        else:
+            base = Path.home() / ".cache"
+
+        return base / "CyberDaemon" / "sounds"
+
+    @staticmethod
+    def _create_microphone_feedback_chime(path: Path, muted: bool) -> None:
+        """Create the approved CyberDaemon synth cue in the user's cache."""
+
+        sample_rate = 44100
+        duration = 0.72
+        sample_count = int(sample_rate * duration)
+        mixed = [0.0] * sample_count
+
+        if muted:
+            # Mic boom up: the same signature resolving downwards.
+            notes = (
+                (0.035, 0.220, 369.99, 329.63, 0.52),
+                (0.205, 0.310, 293.66, 220.00, 0.88),
+            )
+            bass_frequency = 110.00
+        else:
+            # Mic boom down: a warm, ascending power-up signature.
+            notes = (
+                (0.035, 0.220, 246.94, 293.66, 0.52),
+                (0.205, 0.310, 369.99, 493.88, 0.88),
+            )
+            bass_frequency = 123.47
+
+        # Short, rounded low-frequency pulse under the synth notes.
+        for index in range(sample_count):
+            time_seconds = index / sample_rate
+            bass_envelope = (
+                math.exp(-time_seconds * 13.0)
+                * min(1.0, time_seconds / 0.018)
+            )
+            mixed[index] += (
+                math.sin(math.tau * bass_frequency * time_seconds)
+                * bass_envelope
+                * 0.16
+            )
+            mixed[index] += (
+                math.sin(math.tau * bass_frequency * 2.0 * time_seconds)
+                * bass_envelope
+                * 0.045
+            )
+
+        for note_start, note_duration, start_frequency, end_frequency, gain in notes:
+            first_sample = int(note_start * sample_rate)
+            note_samples = int(note_duration * sample_rate)
+            glide_rate = math.log(end_frequency / start_frequency) / note_duration
+
+            for note_index in range(note_samples):
+                local_time = note_index / sample_rate
+                if abs(glide_rate) > 1e-8:
+                    phase = (
+                        math.tau
+                        * start_frequency
+                        * (math.exp(glide_rate * local_time) - 1.0)
+                        / glide_rate
+                    )
+                else:
+                    phase = math.tau * start_frequency * local_time
+
+                fundamental = math.sin(phase)
+                soft_harmonic = math.sin(2.0 * phase + 0.18) * 0.18
+                shimmer = math.sin(3.0 * phase + 0.50) * 0.035
+
+                attack = min(1.0, local_time / 0.025)
+                release = min(1.0, (note_duration - local_time) / 0.055)
+                envelope = attack * max(0.0, release) * math.exp(-local_time * 2.9)
+                tone = (fundamental + soft_harmonic + shimmer) * envelope * gain
+
+                destination = first_sample + note_index
+                if destination < sample_count:
+                    mixed[destination] += tone
+
+        # Match the approved preview's restrained level and soft saturation.
+        mixed = [math.tanh(sample * 0.85) for sample in mixed]
+        peak = max((abs(sample) for sample in mixed), default=0.0)
+        if peak > 0.0:
+            scale = 0.055 / peak
+            mixed = [sample * scale for sample in mixed]
+
+        # Subtle stereo width, matching the preview without audible flanging.
+        delay_samples = int(0.003 * sample_rate)
+        path.parent.mkdir(parents=True, exist_ok=True)
+
+        with wave.open(str(path), "wb") as audio_file:
+            audio_file.setnchannels(2)
+            audio_file.setsampwidth(2)
+            audio_file.setframerate(sample_rate)
+
+            frames = bytearray()
+            for index, left_sample in enumerate(mixed):
+                right_index = index - delay_samples
+                right_sample = (
+                    mixed[right_index] * 0.94
+                    if right_index >= 0
+                    else 0.0
+                )
+                left_pcm = max(-32768, min(32767, int(left_sample * 32767)))
+                right_pcm = max(-32768, min(32767, int(right_sample * 32767)))
+                frames.extend(struct.pack("<hh", left_pcm, right_pcm))
+
+            audio_file.writeframes(frames)
+
+    def _play_microphone_feedback(self, muted: bool) -> bool:
+        """Play the approved, quiet CyberDaemon synth on a real boom transition."""
+
+        tone_name = (
+            "mic-muted-cyberdaemon-synth-v3.wav"
+            if muted
+            else "mic-active-cyberdaemon-synth-v3.wav"
+        )
+        tone_path = self._microphone_feedback_cache_dir() / tone_name
+
+        try:
+            if not tone_path.is_file():
+                self._create_microphone_feedback_chime(tone_path, muted)
+        except (OSError, ValueError, wave.Error) as exc:
+            print(
+                "[HS80 MIC] Could not prepare CyberDaemon synth sound:",
+                exc,
+            )
+            return False
+
+        # PipeWire is preferred; paplay remains the PulseAudio-compatible fallback.
+        for player in ("pw-play", "paplay"):
+            try:
+                subprocess.Popen(
+                    [player, str(tone_path)],
+                    stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                print(
+                    "[HS80 MIC] CyberDaemon synth:",
+                    "MIC MUTED / POWER DOWN" if muted else "MIC ACTIVE / POWER UP",
+                )
+                return True
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                print(f"[HS80 MIC] Could not start {player}: {exc}")
+                continue
+
+        print(
+            "[HS80 MIC] No audio player found (pw-play/paplay); "
+            "CyberDaemon synth sound was not played."
+        )
+        return False
+
+    # =========================================================
     # HEADSET PRESENCE
     # =========================================================
 
     def _probe_headset(self):
         """Check whether the powered headset answers through the receiver."""
 
-        if self.headset is None:
+        if self.headset is None or not self._receiver_initialized:
             return False
 
         try:
-            battery = self.headset.get_battery()
-            return battery is not None
+            return self.headset.check_presence()
         except Exception as exc:
             print(
                 f"[HS80] Headset presence check failed: {exc}"
@@ -720,6 +1110,7 @@ class HardwareWorker(QThread):
         print("[HS80] Headset ONLINE.")
         self._set_persisted_headset_online(True)
         self.connection_changed.emit(True)
+        self._queue_microphone_boost_restore()
 
         if self.headset is not None:
             try:
@@ -739,6 +1130,9 @@ class HardwareWorker(QThread):
                     self._microphone_muted = bool(
                         status.microphone_muted
                     )
+                    self._microphone_state_known = True
+                else:
+                    self._microphone_state_known = False
 
                 self.status_updated.emit(status)
                 self._render_rgb_frame(force=True)
@@ -747,12 +1141,22 @@ class HardwareWorker(QThread):
                     f"[HS80] Online status read failed: {exc}"
                 )
 
+    def _initialize_receiver(self) -> bool:
+        """Run the same receiver initialization used at worker startup."""
+        self._last_receiver_init_attempt = time.monotonic()
+        self._receiver_initialized = bool(
+            self.receiver.initialize()
+        )
+        return self._receiver_initialized
+
     def _set_headset_offline(self):
         if not self._headset_online:
             return
 
         self._headset_online = False
+        self._receiver_initialized = False
         self._presence_failures = 0
+        self._microphone_state_known = False
 
         print("[HS80] Headset OFFLINE.")
         self._set_persisted_headset_online(False)
@@ -768,6 +1172,25 @@ class HardwareWorker(QThread):
             return
 
         self._last_presence_check = now
+
+        # A connected USB receiver is not sufficient: when the headset is
+        # switched off, the receiver may fail its software/write-mode setup.
+        # Do not probe or announce the headset as online until that setup has
+        # succeeded. Retry it periodically so powering on the headset later
+        # brings the normal connection flow back without restarting the app.
+        if not self._receiver_initialized:
+            if (
+                now - self._last_receiver_init_attempt
+                >= self.RECEIVER_INIT_RETRY_MS / 1000.0
+            ):
+                print(
+                    "[HS80] Initializing receiver; "
+                    "headset is not ready yet."
+                )
+                self._initialize_receiver()
+
+            if not self._receiver_initialized:
+                return
 
         online = self._probe_headset()
 
@@ -786,6 +1209,11 @@ class HardwareWorker(QThread):
                 >= self.PRESENCE_FAIL_LIMIT
             ):
                 self._set_headset_offline()
+            elif not self._headset_online:
+                # The receiver can acknowledge its setup while the headset
+                # is still powered off. Do not keep that state latched: run
+                # the same initialization again when the headset returns.
+                self._receiver_initialized = False
 
     # =========================================================
     # RGB EFFECT ENGINE
@@ -960,12 +1388,13 @@ class HardwareWorker(QThread):
                 self.connection_changed.emit(False)
                 return
 
-            initialized = self.receiver.initialize()
+            initialized = self._initialize_receiver()
 
-            if not initialized:
+            if not self._receiver_initialized:
                 print(
                     "[HS80] Receiver initialization "
-                    "did not complete."
+                    "did not complete; waiting for the headset "
+                    "to become ready."
                 )
 
             self.headset = HS80Headset(
@@ -1006,6 +1435,7 @@ class HardwareWorker(QThread):
                 # -------------------------------------------------
 
                 self._check_headset_presence()
+                self._retry_microphone_boost()
 
                 # -------------------------------------------------
                 # RGB animation
@@ -1042,11 +1472,12 @@ class HardwareWorker(QThread):
                         and data[3] == 0xA6
                     ):
                         muted = data[5] != 0
+                        previous_muted = self._microphone_muted
+                        state_was_known = self._microphone_state_known
 
-                        self.headset.status.microphone_muted = (
-                            muted
-                        )
+                        self.headset.status.microphone_muted = muted
                         self._microphone_muted = bool(muted)
+                        self._microphone_state_known = True
 
                         print(
                             "[HS80] Microphone:",
@@ -1054,6 +1485,16 @@ class HardwareWorker(QThread):
                             if muted
                             else "ACTIVE",
                         )
+
+                        # Play a tone only when a known state actually changes.
+                        # The first notification after startup/reconnect merely
+                        # establishes the state and must not trigger a false beep.
+                        if (
+                            self._headset_online
+                            and state_was_known
+                            and bool(muted) != bool(previous_muted)
+                        ):
+                            self._play_microphone_feedback(bool(muted))
 
                         if self._headset_online:
                             self._render_rgb_frame(force=True)
