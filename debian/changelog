@@ -1,3 +1,10 @@
+cyberdaemon (0.1.0~beta5-2) unstable; urgency=medium
+
+  * Fix Debian HID discovery using native HIDAPI device paths.
+  * Preserve the existing Arch/CachyOS sysfs discovery.
+
+ -- Frank Theismann <info@aquastudio-pro.de>  Wed, 30 Dec 2026 16:04:29 +0100
+
 cyberdaemon (0.1.0~beta5-1) unstable; urgency=medium
 
   * Refresh Debian package for CyberDaemon beta 5.

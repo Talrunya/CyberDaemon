@@ -25,29 +25,102 @@ class HS80HID:
         self.interfaces: list[HIDInterface] = []
 
     def discover(self) -> list[HIDInterface]:
+        """Use native HIDAPI paths on Debian and sysfs paths on Arch."""
         self.interfaces.clear()
 
+        identifiers = set()
+        try:
+            for line in Path("/etc/os-release").read_text(
+                encoding="utf-8"
+            ).splitlines():
+                if "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                if key in ("ID", "ID_LIKE"):
+                    identifiers.update(
+                        value.strip().strip(chr(34)).strip(chr(39)).lower().split()
+                    )
+        except OSError:
+            pass
+
+        debian_family = bool(identifiers.intersection({
+            "debian", "ubuntu", "linuxmint", "pop",
+            "neon", "elementary", "zorin"
+        }))
+
+        if debian_family:
+            self._discover_hidapi()
+        else:
+            self._discover_sysfs()
+
+        for device in self.interfaces:
+            print(
+                "[HS80 HID] Interface:",
+                device.interface,
+                "Path:",
+                device.path,
+            )
+
+        return self.interfaces
+
+    def _discover_hidapi(self) -> None:
+        """Discover devices using the native path returned by HIDAPI."""
+        try:
+            import hid
+
+            devices = hid.enumerate(VENDOR_ID, RECEIVER_PRODUCT_ID)
+
+            for info in devices:
+                raw_path = info.get("path")
+                if not raw_path:
+                    continue
+
+                device_path = (
+                    raw_path.decode("utf-8", errors="surrogateescape")
+                    if isinstance(raw_path, bytes)
+                    else str(raw_path)
+                )
+
+                interface = info.get("interface_number")
+                if interface is None:
+                    interface = info.get("interface")
+
+                try:
+                    interface = int(interface)
+                    vendor = int(info.get("vendor_id", VENDOR_ID))
+                    product = int(info.get("product_id", RECEIVER_PRODUCT_ID))
+                except (TypeError, ValueError):
+                    continue
+
+                if vendor != VENDOR_ID or product != RECEIVER_PRODUCT_ID:
+                    continue
+
+                self.interfaces.append(
+                    HIDInterface(
+                        path=device_path,
+                        interface=interface,
+                        vendor_id=vendor,
+                        product_id=product,
+                    )
+                )
+
+        except Exception as exc:
+            print("[HS80 HID] HIDAPI discovery failed:", exc)
+
+    def _discover_sysfs(self) -> None:
+        """Keep the established Arch/CachyOS discovery unchanged."""
         for hidraw in sorted(Path("/sys/class/hidraw").glob("hidraw*")):
             uevent = hidraw / "device" / "uevent"
-
             if not uevent.exists():
                 continue
 
             data = self._read_uevent(uevent)
+            vendor, product = self._parse_hid_id(data.get("HID_ID"))
 
-            vendor, product = self._parse_hid_id(
-                data.get("HID_ID")
-            )
-
-            if vendor != VENDOR_ID:
+            if vendor != VENDOR_ID or product != RECEIVER_PRODUCT_ID:
                 continue
 
-            if product != RECEIVER_PRODUCT_ID:
-                continue
-
-            interface = self._parse_interface(
-                data.get("HID_PHYS")
-            )
+            interface = self._parse_interface(data.get("HID_PHYS"))
 
             self.interfaces.append(
                 HIDInterface(
@@ -57,8 +130,6 @@ class HS80HID:
                     product_id=product,
                 )
             )
-
-        return self.interfaces
 
     def input_interface(self) -> HIDInterface | None:
         return self._find_interface(INPUT_INTERFACE)
