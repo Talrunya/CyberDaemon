@@ -148,6 +148,7 @@ class InstallerWindow(QMainWindow):
         buttons = QHBoxLayout()
         self.install_button = QPushButton("Installieren / Aktualisieren")
         self.install_button.setObjectName("Primary")
+        self.install_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.repair_button = QPushButton("Reparieren")
         self.remove_button = QPushButton("Deinstallieren")
         self.remove_button.setObjectName("Danger")
@@ -225,9 +226,18 @@ class InstallerWindow(QMainWindow):
         self.repair_button.setEnabled(enabled)
         self.remove_button.setEnabled(enabled)
 
+    def show_message(self, icon, title, message, buttons=QMessageBox.StandardButton.Ok, default_button=QMessageBox.StandardButton.Ok):
+        dialog = QMessageBox(icon, title, message, buttons, self)
+        dialog.setWindowIcon(self.windowIcon())
+        dialog.setStyleSheet(self.stylesheet())
+        for button in dialog.buttons():
+            button.setIcon(QIcon())
+        dialog.setDefaultButton(default_button)
+        return dialog.exec()
+
     def confirm_uninstall(self) -> None:
-        answer = QMessageBox.question(
-            self,
+        answer = self.show_message(
+            QMessageBox.Icon.Question,
             "CyberDaemon deinstallieren",
             "CyberDaemon wird entfernt. Benutzerprofile und eigene Sounds bleiben erhalten. Fortfahren?",
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
@@ -240,7 +250,7 @@ class InstallerWindow(QMainWindow):
         if self.worker is not None and self.worker.isRunning():
             return
         if self.backend is None:
-            QMessageBox.warning(self, "Nicht verfügbar", "Für dieses Betriebssystem ist noch kein Backend freigeschaltet.")
+            self.show_message(QMessageBox.Icon.Warning, "Nicht verfügbar", "Für dieses Betriebssystem ist noch kein Backend freigeschaltet.")
             return
 
         self.set_actions_enabled(False)
@@ -258,11 +268,11 @@ class InstallerWindow(QMainWindow):
 
     def operation_succeeded(self, message: str) -> None:
         self.write_log(message)
-        QMessageBox.information(self, "CyberDaemon Installer", message)
+        self.show_message(QMessageBox.Icon.Information, "CyberDaemon Installer", message)
 
     def operation_failed(self, message: str) -> None:
         self.write_log("FEHLER: " + message)
-        QMessageBox.critical(self, "Installationsfehler", message)
+        self.show_message(QMessageBox.Icon.Critical, "Installationsfehler", message)
 
     def operation_finished(self) -> None:
         self.progress.setRange(0, 100)

@@ -9,6 +9,7 @@ from installer.ui.main_window import InstallerWindow
 
 def main() -> int:
     app = QApplication(sys.argv)
+    app.setStyle("Fusion")
     app.setApplicationName("CyberDaemon Installer")
     app.setOrganizationName("CyberDaemon")
     app.setWindowIcon(QIcon(str(Path(__file__).resolve().parents[1] / "ui" / "assets" / "cyberdaemon_emblem.png")))

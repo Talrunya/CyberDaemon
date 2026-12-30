@@ -34,7 +34,7 @@ class ArchBackend:
             return False, "Installer nicht als root starten."
         if not shutil.which("pacman"):
             return False, "pacman fehlt."
-        if not shutil.which("pkexec"):
+        if not shutil.which("sudo"):
             return False, "pkexec fehlt."
         return True, "Arch-Backend bereit."
 
@@ -107,11 +107,11 @@ class ArchBackend:
         return self.download_package(), True
 
     def run_privileged(self, arguments: list[str]) -> None:
-        pkexec = shutil.which("pkexec")
-        if pkexec is None:
-            raise RuntimeError("pkexec wurde nicht gefunden.")
+        sudo = shutil.which("sudo")
+        if sudo is None:
+            raise RuntimeError("sudo wurde nicht gefunden.")
 
-        command = [pkexec, *arguments]
+        command = [sudo, "-n", *arguments]
         self.log("Starte Systemaktion: {}".format(" ".join(arguments)))
         process = subprocess.Popen(
             command,
