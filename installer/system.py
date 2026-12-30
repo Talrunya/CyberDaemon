@@ -83,7 +83,7 @@ def detect_system() -> SystemInfo:
 
     recognized = family != "unknown"
     supported_architecture = architecture in SUPPORTED_ARCHITECTURES
-    backend_available = family == "arch" and package_manager is not None
+    backend_available = family in {"arch", "debian"} and package_manager is not None
 
     if not recognized:
         reason = "Linux-Distribution wird nicht erkannt."
@@ -92,9 +92,9 @@ def detect_system() -> SystemInfo:
     elif package_manager is None:
         reason = f"Paketmanager für {family} wurde nicht gefunden."
     elif backend_available:
-        reason = "Arch-Backend ist verfügbar."
+        reason = f"{family.upper()}-Backend ist verfügbar."
     else:
-        reason = f"{family}-Distribution erkannt. Backend wird nach den VM-Tests freigeschaltet."
+        reason = f"{family}-Distribution erkannt. Backend ist noch nicht verfügbar."
 
     return SystemInfo(
         os_id=os_id,

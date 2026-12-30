@@ -1,7 +1,9 @@
-cyberdaemon (0.1.0~beta-1) unstable; urgency=medium
+cyberdaemon (0.1.0~beta5-1) unstable; urgency=medium
 
-  * Initial Debian package for CyberDaemon.
-  * Add Corsair HS80 MAX Wireless HID access.
-  * Add desktop application launcher.
+  * Refresh Debian package for CyberDaemon beta 5.
+  * Include all hardware and UI assets, including diagnostics, HRIR data,
+    graphical assets and builtin sounds.
+  * Add native command-line launcher and desktop integration.
+  * Update runtime dependencies for Debian 13.
 
- -- Frank Theismann <info@aquastudio-pro.de>  Fri, 18 Dec 2026 07:00:00 +0100
+ -- Frank Theismann <info@aquastudio-pro.de>  Wed, 30 Dec 2026 15:09:59 +0100

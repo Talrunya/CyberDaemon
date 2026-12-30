@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 
 from installer.system import detect_system
 from installer.backend.arch import ArchBackend
+from installer.backend.debian import DebianBackend
 
 
 class OperationWorker(QThread):
@@ -28,7 +29,7 @@ class OperationWorker(QThread):
     succeeded = Signal(str)
     failed = Signal(str)
 
-    def __init__(self, backend: ArchBackend, operation: str):
+    def __init__(self, backend: ArchBackend | DebianBackend, operation: str):
         super().__init__()
         self.backend = backend
         self.operation = operation
@@ -43,7 +44,10 @@ class OperationWorker(QThread):
                 self.succeeded.emit("Installation erfolgreich: " + version)
             elif self.operation == "repair":
                 self.log.emit("Installiere das Paket erneut ...")
-                version = self.backend.install()
+                if hasattr(self.backend, "repair"):
+                    version = self.backend.repair()
+                else:
+                    version = self.backend.install()
                 self.succeeded.emit("Reparatur erfolgreich: " + version)
             elif self.operation == "uninstall":
                 self.log.emit("Entferne CyberDaemon ...")
@@ -60,7 +64,12 @@ class InstallerWindow(QMainWindow):
         super().__init__()
         self.project_dir = Path(__file__).resolve().parents[2]
         self.system = detect_system()
-        self.backend = ArchBackend() if self.system.family == "arch" else None
+        if self.system.family == "arch":
+            self.backend = ArchBackend()
+        elif self.system.family == "debian":
+            self.backend = DebianBackend()
+        else:
+            self.backend = None
         self.worker: OperationWorker | None = None
 
         self.setWindowTitle("CyberDaemon Installer")

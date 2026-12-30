@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+cd /opt/cyberdaemon
+exec /usr/bin/python3 /opt/cyberdaemon/app.py "$@"

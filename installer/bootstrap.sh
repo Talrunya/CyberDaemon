@@ -47,8 +47,32 @@ case "$DISTRO_FAMILY" in
         log "Installiere bzw. prüfe Python, Qt, HID, Audio und PolicyKit."
         sudo pacman -S --needed python pyside6 qt6-svg python-hidapi pipewire wireplumber libpulse polkit
         ;;
-    debian|fedora)
-        fail "$DISTRO_FAMILY erkannt. Das Backend wird erst nach dem VM-Test freigeschaltet."
+    debian)
+        command -v apt-get >/dev/null 2>&1 || fail "apt-get fehlt."
+        log "Installiere Debian-Voraussetzungen für GUI und HID."
+
+        DEBIAN_SETUP_COMMAND="apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y python3 python3-pyside6.qtcore python3-pyside6.qtgui python3-pyside6.qtwidgets python3-pyside6.qtsvgwidgets python3-hid pipewire pipewire-bin wireplumber pulseaudio-utils pkexec"
+
+        if command -v pkexec >/dev/null 2>&1; then
+            if ! pkexec sh -c "$DEBIAN_SETUP_COMMAND"; then
+                log "Polkit-Autorisierung nicht verfügbar. Verwende Root-Passwort im Terminal."
+                command -v su >/dev/null 2>&1 || fail "Weder pkexec noch su verfügbar."
+                su -c "$DEBIAN_SETUP_COMMAND"
+            fi
+        elif command -v sudo >/dev/null 2>&1; then
+            if sudo -v; then
+                sudo sh -c "$DEBIAN_SETUP_COMMAND"
+            else
+                command -v su >/dev/null 2>&1 || fail "sudo nicht verfügbar und su fehlt."
+                su -c "$DEBIAN_SETUP_COMMAND"
+            fi
+        else
+            command -v su >/dev/null 2>&1 || fail "Weder pkexec, sudo noch su verfügbar."
+            su -c "$DEBIAN_SETUP_COMMAND"
+        fi
+        ;;
+    fedora)
+        fail "Fedora erkannt. Das Fedora-Backend wird nach dem VM-Test freigeschaltet."
         ;;
 esac
 
