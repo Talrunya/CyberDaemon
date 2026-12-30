@@ -1,0 +1,16 @@
+Third-party asset: SADIE II D1 HRIR dataset
+
+Copyright 2018, University of York.
+Organization: AudioLab, Department of Electronic Engineering,
+University of York, United Kingdom.
+
+Title: D1 HRIRs
+Listener: D1 (KU100)
+Reference: https://doi.org/10.3390/app8112029
+
+The original SOFA dataset is licensed under Apache License 2.0.
+The bundled WAV file was derived from the 48 kHz SOFA dataset.
+Seven horizontal speaker directions were extracted for CyberDaemon
+and arranged into its 14-channel convolution layout.
+
+The original dataset metadata and copyright belong to the University of York.

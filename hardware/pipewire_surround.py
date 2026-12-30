@@ -9,6 +9,8 @@ import tempfile
 import time
 from pathlib import Path
 
+from hardware.hrir_manager import inspect_hrir_file
+
 
 class PipeWireSurround:
     """CyberDaemon HeSuVi 7.1 PipeWire surround engine."""
@@ -118,24 +120,66 @@ class PipeWireSurround:
     def _hrir_candidates() -> list[Path]:
         xdg_data_home = os.environ.get("XDG_DATA_HOME")
         if xdg_data_home:
-            base = Path(xdg_data_home)
+            base = Path(xdg_data_home).expanduser()
         else:
             base = Path.home() / ".local" / "share"
 
-        return [
+        bundled_hrir = (
+            Path(__file__).resolve().parent
+            / "assets"
+            / "hrir"
+            / "sadie-d1-ku100-7.1-48khz.wav"
+        )
+
+        candidates = [
+            # Explicitly installed user-managed CyberDaemon HRIR.
+            base / "cyberdaemon" / "hrir" / "hrir.wav",
+            Path.home() / ".config" / "CyberDaemon" / "hrir" / "hrir.wav",
+
+            # Bundled SADIE D1 KU100 is the default HRIR.
+            bundled_hrir,
+
+            # Existing user HeSuVi HRIR remains supported as fallback.
             base / "pipewire" / "hrir_hesuvi" / "hrir.wav",
+
+            # System-wide HeSuVi compatibility fallbacks.
             Path("/usr/local/share/pipewire/hrir_hesuvi/hrir.wav"),
             Path("/usr/share/pipewire/hrir_hesuvi/hrir.wav"),
         ]
+
+        unique: list[Path] = []
+        seen: set[str] = set()
+
+        for candidate in candidates:
+            key = str(candidate.expanduser())
+            if key not in seen:
+                seen.add(key)
+                unique.append(candidate.expanduser())
+
+        return unique
 
     @classmethod
     def _find_hrir(cls) -> Path | None:
         for path in cls._hrir_candidates():
             try:
-                if path.is_file():
+                if not path.is_file():
+                    continue
+
+                info = inspect_hrir_file(path)
+                if info.valid_wav:
                     return path
-            except OSError:
-                pass
+
+                details = "; ".join(info.errors) or "invalid WAV structure"
+                print(
+                    f"[CyberDaemon Surround] Skipping invalid HRIR "
+                    f"{path}: {details}"
+                )
+            except OSError as exc:
+                print(
+                    f"[CyberDaemon Surround] Could not inspect HRIR "
+                    f"{path}: {exc}"
+                )
+
         return None
 
     # ================================================================
@@ -579,7 +623,7 @@ context.modules = [
 
         hrir_path = self._find_hrir()
         if hrir_path is None:
-            print("[CyberDaemon Surround] No HeSuVi HRIR file found.")
+            print("[CyberDaemon Surround] No usable HRIR file found.")
             return False
 
         if target_sink is None:

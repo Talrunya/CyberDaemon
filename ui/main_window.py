@@ -768,6 +768,16 @@ class MainWindow(QMainWindow):
             print("[CyberDaemon] Could not verify HRIR file for Overview:", exc)
             hrir_available = False
 
+        profiles_page = self.pages.get("Profiles")
+        if profiles_page is not None:
+            availability_setter = getattr(
+                profiles_page,
+                "set_surround_available",
+                None,
+            )
+            if callable(availability_setter):
+                availability_setter(hrir_available)
+
         if surround_running and hrir_available:
             hrir_status = "LOADED"
         elif hrir_available:
@@ -892,7 +902,7 @@ class MainWindow(QMainWindow):
                 )
 
     def _apply_audio_chain(self, profile, bands) -> bool:
-        """Keep the 8-channel EQ alive and switch only its downstream branch."""
+        """Apply Surround when available, otherwise keep EQ active via stereo downmix."""
         surround_settings = getattr(profile, "surround", None)
         surround_enabled = bool(
             getattr(surround_settings, "enabled", False)
@@ -904,8 +914,8 @@ class MainWindow(QMainWindow):
         except Exception as exc:
             print("[CyberDaemon] Could not set Surround LFE gain:", exc)
 
-        # Both routes use the same physical endpoint, but the EQ input/output
-        # graph itself remains eight-channel for the whole application session.
+        # Both routes use the same physical endpoint. The EQ stays eight-channel
+        # and feeds either the HRIR Surround branch or the stereo downmix branch.
         try:
             physical_target = self.pipewire_surround._find_hs80_sink()
         except Exception as exc:
@@ -931,36 +941,44 @@ class MainWindow(QMainWindow):
                 print("[CyberDaemon] Surround start failed:", exc)
                 surround_ok = False
 
-            if not surround_ok:
-                print("[CyberDaemon] Surround unavailable; previous route kept.")
-                return False
-
-            eq_ok = bool(
-                self.pipewire_eq.apply(
-                    bands,
-                    target_sink=self.pipewire_surround.INPUT_NAME,
-                    channels=8,
+            if surround_ok:
+                eq_ok = bool(
+                    self.pipewire_eq.apply(
+                        bands,
+                        target_sink=self.pipewire_surround.INPUT_NAME,
+                        channels=8,
+                    )
                 )
-            )
-            if not eq_ok:
-                print("[CyberDaemon] Could not switch live EQ route to Surround.")
-                # Leave the old route untouched; remove only a newly started
-                # HRIR branch if the EQ could not be connected to it.
-                if not surround_was_active and old_eq_target != self.pipewire_surround.INPUT_NAME:
-                    self.pipewire_surround.stop()
-                return False
+                if not eq_ok:
+                    print("[CyberDaemon] Could not switch live EQ route to Surround.")
+                    # Leave the old route untouched; remove only a newly started
+                    # HRIR branch if the EQ could not be connected to it.
+                    if not surround_was_active and old_eq_target != self.pipewire_surround.INPUT_NAME:
+                        self.pipewire_surround.stop()
+                    return False
 
-            # Once the EQ is feeding HRIR, the bypass branch is no longer needed.
-            if self.pipewire_stereo.active:
-                self.pipewire_stereo.stop()
+                # Once the EQ is feeding HRIR, the bypass branch is no longer needed.
+                if self.pipewire_stereo.active:
+                    self.pipewire_stereo.stop()
+                print(
+                    "[CyberDaemon] Audio route switched live: "
+                    "EQ 8ch -> Surround 8ch -> HS80 2ch; EQ/browser stream kept running."
+                )
+                return True
+
+            # Missing or unusable HRIR must not disable the equalizer or silence
+            # the headset. Fall through to the same stereo downmix used when
+            # Surround is intentionally disabled. The profile's Surround setting
+            # remains enabled so it can become active automatically once a valid
+            # HRIR file is installed.
             print(
-                "[CyberDaemon] Audio route switched live: "
-                "EQ 8ch -> Surround 8ch -> HS80 2ch; EQ/browser stream kept running."
+                "[CyberDaemon] Surround unavailable; falling back to "
+                "EQ 8ch -> Stereo Downmix 8ch -> HS80 2ch."
             )
-            return True
 
-        # Surround OFF: prepare an eight-to-two channel downmix branch. This
-        # preserves multichannel content and avoids rebuilding the EQ sink.
+        # Surround OFF, or requested but unavailable: prepare the eight-to-two
+        # channel downmix branch. This preserves multichannel content and avoids
+        # rebuilding the EQ sink.
         try:
             if self.pipewire_stereo.active:
                 stereo_ok = self.pipewire_stereo.ensure_target(physical_target)
@@ -991,10 +1009,17 @@ class MainWindow(QMainWindow):
 
         if self.pipewire_surround.active:
             self.pipewire_surround.stop()
-        print(
-            "[CyberDaemon] Audio route switched live: "
-            "EQ 8ch -> Stereo Downmix 8ch -> HS80 2ch; EQ/browser stream kept running."
-        )
+
+        if surround_enabled:
+            print(
+                "[CyberDaemon] Surround requested but unavailable; "
+                "stereo fallback active: EQ 8ch -> Stereo Downmix 8ch -> HS80 2ch."
+            )
+        else:
+            print(
+                "[CyberDaemon] Audio route switched live: "
+                "EQ 8ch -> Stereo Downmix 8ch -> HS80 2ch; EQ/browser stream kept running."
+            )
         return True
 
     def _sync_surround(self, profile, eq_ok=True):

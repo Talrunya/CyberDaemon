@@ -147,6 +147,7 @@ class ProfilesPage(QWidget):
 
         self._loading = False
         self._selected_profile = None
+        self._surround_available = True
 
         self._build_ui()
         self.refresh_profiles()
@@ -1282,8 +1283,20 @@ class ProfilesPage(QWidget):
         if profile is None:
             return
 
+        # Do not allow enabling Surround without an available HRIR file.
+        # A previously saved ON state remains visible and can still be
+        # switched OFF; the saved preference is otherwise preserved.
+        if checked and not self._surround_available:
+            self.surround_button.blockSignals(True)
+            try:
+                self.surround_button.setChecked(False)
+            finally:
+                self.surround_button.blockSignals(False)
+            self._update_surround_button()
+            return
+
         self.profile_manager.update_surround(
-            checked,
+            bool(checked),
             profile=profile,
         )
 
@@ -1330,11 +1343,40 @@ class ProfilesPage(QWidget):
     def _update_surround_button(self):
         enabled = self.surround_button.isChecked()
 
+        if self._surround_available:
+            self.surround_button.setText(
+                "7.1 SURROUND: ON"
+                if enabled
+                else "7.1 SURROUND: OFF"
+            )
+            self.surround_button.setEnabled(True)
+            self.surround_button.setToolTip(
+                "Aktiviert oder deaktiviert 7.1-Surround für dieses Profil."
+            )
+            return
+
         self.surround_button.setText(
-            "7.1 SURROUND: ON"
+            "7.1 SURROUND: ON // HRIR MISSING"
             if enabled
-            else "7.1 SURROUND: OFF"
+            else "7.1 SURROUND: UNAVAILABLE"
         )
+        # Keep an existing ON preference switchable OFF, but prevent a new
+        # activation while the required HRIR file is missing.
+        self.surround_button.setEnabled(bool(enabled))
+        self.surround_button.setToolTip(
+            "7.1-Surround ist nicht verfügbar: Es wurde keine gültige "
+            "HRIR-Datei gefunden. Die gespeicherte ON-Einstellung bleibt "
+            "erhalten; du kannst sie ausschalten, aber erst nach "
+            "Wiederherstellung einer gültigen HRIR-Datei wieder einschalten."
+        )
+
+    def set_surround_available(self, available: bool) -> None:
+        """Update Surround availability from the active PipeWire controller."""
+        available = bool(available)
+        if self._surround_available == available:
+            return
+        self._surround_available = available
+        self._update_surround_button()
 
     def set_surround_enabled(
         self,

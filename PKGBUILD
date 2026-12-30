@@ -2,14 +2,13 @@
 
 pkgname=cyberdaemon
 pkgver=0.1.0_beta
-pkgrel=2
+pkgrel=3
 pkgdesc="Linux control software for CORSAIR HS80 MAX Wireless"
 arch=('any')
 url="https://github.com/Talrunya/CyberDaemon"
 license=('LicenseRef-CyberDaemon')
 install="cyberdaemon.install"
 
-# Keep the dependencies from the previously installed Arch package.
 depends=(
     'python'
     'pyside6'
@@ -20,56 +19,77 @@ depends=(
     'libpulse'
 )
 
-# This package is built directly from the current project directory.
-# No old Archive.zip is used: the complete current hardware/ and ui/
-# trees, including newly added modules, pages, icons and sound assets,
-# are copied from beside this PKGBUILD.
 source=()
 sha256sums=()
 
 package() {
     local projectdir="$startdir"
     local appdir="$pkgdir/opt/cyberdaemon"
+    local licensedir="$pkgdir/usr/share/licenses/$pkgname"
 
-    for required in app.py hardware ui LICENSE; do
-        if [[ ! -e "$projectdir/$required" ]]; then
-            error "Required project item is missing: $projectdir/$required"
+    local required=(
+        app.py
+        hardware
+        ui
+        LICENSE
+        licenses/third-party/sadie-d1/LICENSE-2.0.txt
+        licenses/third-party/sadie-d1/NOTICE.txt
+    )
+
+    for item in "${required[@]}"; do
+        if [[ ! -e "$projectdir/$item" ]]; then
+            error "Required project item is missing: $projectdir/$item"
             return 1
         fi
     done
 
     install -d "$appdir"
 
-    # Current application entry point from the project root.
     install -Dm644 "$projectdir/app.py" "$appdir/app.py"
 
-    # Copy the complete current source directories, not a stale file list.
     cp -a "$projectdir/hardware" "$appdir/"
     cp -a "$projectdir/ui" "$appdir/"
 
-    # User profile data must never be shipped inside the system package.
+    # Never ship user-specific profiles.
     rm -f "$appdir/hardware/profiles/profiles.json"
 
-    # Remove local development artefacts while retaining all application
-    # assets, including WAV files in ui/assets/sounds/.
-    find "$appdir" -type d \( -name '__pycache__' -o -name '.pytest_cache' \) \
+    # Remove development artefacts from the installed application.
+    find "$appdir" -type d \
+        \( -name '__pycache__' -o -name '.pytest_cache' \) \
         -prune -exec rm -rf {} +
+
     find "$appdir" -type f \
         \( -name '*.pyc' -o -name '*.pyo' -o -name '*.bak' -o -name '*.bak.*' \) \
         -delete
 
-    install -Dm644 "$projectdir/LICENSE" \
-        "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    # Main application license.
+    install -Dm644 \
+        "$projectdir/LICENSE" \
+        "$licensedir/LICENSE"
 
+    # SADIE D1 third-party license and attribution.
+    install -Dm644 \
+        "$projectdir/licenses/third-party/sadie-d1/LICENSE-2.0.txt" \
+        "$licensedir/sadie-d1/LICENSE-2.0.txt"
+
+    install -Dm644 \
+        "$projectdir/licenses/third-party/sadie-d1/NOTICE.txt" \
+        "$licensedir/sadie-d1/NOTICE.txt"
+
+    # Application launcher.
     install -d "$pkgdir/usr/bin"
+
     cat > "$pkgdir/usr/bin/cyberdaemon" <<'LAUNCHER'
 #!/bin/sh
 cd /opt/cyberdaemon || exit 1
 exec /usr/bin/python app.py "$@"
 LAUNCHER
+
     chmod 755 "$pkgdir/usr/bin/cyberdaemon"
 
+    # Desktop integration.
     install -d "$pkgdir/usr/share/applications"
+
     cat > "$pkgdir/usr/share/applications/cyberdaemon.desktop" <<'DESKTOP'
 [Desktop Entry]
 Type=Application
@@ -86,7 +106,9 @@ DESKTOP
         "$appdir/ui/assets/cyberdaemon_emblem.png" \
         "$pkgdir/usr/share/pixmaps/cyberdaemon.png"
 
+    # HS80 MAX USB/HID permissions.
     install -d "$pkgdir/usr/lib/udev/rules.d"
+
     cat > "$pkgdir/usr/lib/udev/rules.d/70-cyberdaemon-hs80.rules" <<'UDEV'
 SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ATTRS{idVendor}=="1b1c", ATTRS{idProduct}=="0a97", TAG+="uaccess"
 UDEV
