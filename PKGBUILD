@@ -2,7 +2,7 @@
 
 pkgname=cyberdaemon
 pkgver=0.1.0_beta
-pkgrel=3
+pkgrel=5
 pkgdesc="Linux control software for CORSAIR HS80 MAX Wireless"
 arch=('any')
 url="https://github.com/Talrunya/CyberDaemon"
@@ -59,7 +59,7 @@ package() {
         -prune -exec rm -rf {} +
 
     find "$appdir" -type f \
-        \( -name '*.pyc' -o -name '*.pyo' -o -name '*.bak' -o -name '*.bak.*' \) \
+        \( -name '*.pyc' -o -name '*.pyo' -o -name '*.bak' -o -name '*.bak.*' -o -name '*.bak-*' -o -name '*.backup-*' -o -name '*.pre-*' \) \
         -delete
 
     # Main application license.

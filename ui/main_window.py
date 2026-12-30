@@ -27,6 +27,7 @@ from hardware.pipewire_stereo import PipeWireStereoDownmix
 from hardware.firmware import FirmwareManager
 from hardware.sidetone import SidetonePage
 from .overview import OverviewPage
+from .diagnostics_page import DiagnosticsPage
 from .cyberdaemon_logo import asset
 from .lighting import LightingPage
 from .equalizer import EqualizerPage
@@ -1465,6 +1466,12 @@ class MainWindow(QMainWindow):
             "OVERVIEW",
         )
 
+        self._add_nav(
+            layout,
+            "Diagnostics",
+            "DIAGNOSTICS",
+        )
+
         self._add_section(
             layout,
             "AUDIO",
@@ -1578,6 +1585,7 @@ class MainWindow(QMainWindow):
 
         icon_name = {
             "Overview": "icon_overview.svg",
+            "Diagnostics": "icon_diagnostics.svg",
             "Equalizer": "icon_equalizer.svg",
             "Sidetone": "icon_sidetone.svg",
             "Sounds": "icon_headphones.svg",
@@ -1619,6 +1627,13 @@ class MainWindow(QMainWindow):
         overview = OverviewPage()
         self.pages["Overview"] = overview
         self.stack.addWidget(overview)
+
+        # ----------------------------------------------------
+        # Diagnostics
+        # ----------------------------------------------------
+        diagnostics = DiagnosticsPage()
+        self.pages["Diagnostics"] = diagnostics
+        self.stack.addWidget(diagnostics)
 
         # ----------------------------------------------------
         # Equalizer
