@@ -77,7 +77,7 @@ def detect_system() -> SystemInfo:
     architecture = platform.machine().lower()
     family = detect_family(os_id, os_like)
 
-    managers = {"arch": "pacman", "debian": "apt-get", "fedora": "dnf"}
+    managers = {"arch": "pacman", "debian": "apt", "fedora": "dnf"}
     manager_name = managers.get(family)
     package_manager = manager_name if manager_name and shutil.which(manager_name) else None
 
