@@ -132,21 +132,42 @@ def _check_hid() -> DiagnosticCheck:
     if not info.python_hid_available:
         status = "error"
         summary = "Python HID module is not available."
-    elif not info.hidraw_library_available:
-        status = "warning"
-        summary = "HIDAPI hidraw library was not detected."
-    elif not info.hidraw_devices_available:
-        status = "warning"
-        summary = "No hidraw devices were detected."
+
+    elif info.active_backend == "libusb":
+        if not info.enumerated_hs80_paths:
+            status = "warning"
+            summary = "libusb detected, but no HS80 HID interfaces were enumerated."
+        elif not info.hidapi_backend_verified:
+            status = "warning"
+            summary = "HS80 libusb paths found, but native libusb runtime is unverified."
+        else:
+            status = "ok"
+            summary = (
+                f"HIDAPI libusb backend active; "
+                f"{len(info.enumerated_hs80_paths)} HS80 interface(s) enumerated."
+            )
+
+    elif info.active_backend == "hidraw":
+        if not info.hidraw_library_available:
+            status = "warning"
+            summary = "HIDRAW backend active, but its library was not detected."
+        elif not info.enumerated_hs80_paths:
+            status = "warning"
+            summary = "HIDRAW active, but no HS80 HID interfaces were enumerated."
+        else:
+            status = "ok"
+            summary = (
+                f"HIDAPI hidraw backend active; "
+                f"{len(info.enumerated_hs80_paths)} HS80 interface(s) enumerated."
+            )
+
     else:
-        status = "ok"
-        summary = (
-            f"HID components detected; "
-            f"{info.hidraw_device_count} hidraw device(s) found."
-        )
+        status = "warning"
+        summary = f"HID backend could not be identified reliably: {info.active_backend}."
 
     if info.ld_preload_active:
-        status = "warning"
+        if status == "ok":
+            status = "warning"
         summary += " LD_PRELOAD is active."
 
     return DiagnosticCheck(

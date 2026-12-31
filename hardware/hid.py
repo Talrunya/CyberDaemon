@@ -51,7 +51,11 @@ class HIDDeviceHandle:
         return self.raw.read(size, timeout_ms)
 
     def write(self, data):
-        return self.raw.write(data)
+        # The modern Python HID binding uses ctypes.c_char_p and
+        # therefore requires immutable bytes instead of bytearray.
+        # Keep the legacy Cython behavior unchanged.
+        payload = bytes(data) if self.api_style == "modern" else data
+        return self.raw.write(payload)
 
     def close(self) -> None:
         if self._closed:

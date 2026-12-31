@@ -9,6 +9,11 @@ from ui.main_window import MainWindow
 def main():
     app = QApplication(sys.argv)
 
+    # Associate the Wayland window with our installed desktop entry.
+    app.setApplicationName("CyberDaemon")
+    app.setApplicationDisplayName("CyberDaemon")
+    app.setDesktopFileName("cyberdaemon")
+
     # Keep CyberDaemon alive while the editor is hidden in the tray.
     app.setQuitOnLastWindowClosed(False)
 

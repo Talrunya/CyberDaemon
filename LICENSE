@@ -1,68 +1,123 @@
-
 CYBERDAEMON – PROPRIETARY SOFTWARE LICENSE
 
 Copyright (c) 2026 Frank Theismann
 All Rights Reserved.
 
+This license applies to CyberDaemon and its original project materials, except
+for third-party components that are expressly identified as being distributed
+under their own license terms.
+
 1. OWNERSHIP
 
-CyberDaemon, including its source code, application, design and
-original project assets, is owned by Frank Theismann, unless
-otherwise stated for individual third-party components.
+CyberDaemon, including its application code, original source code, user
+interface, designs, graphics, documentation, branding and other original
+project materials, is owned by Frank Theismann, unless a specific component is
+identified as belonging to another rights holder.
 
-The name "Talrunya" is used as the developer name.
+The name "Talrunya" may be used as the developer name. No ownership of the
+CyberDaemon name, trademarks or branding is transferred by this license.
 
-2. PERMITTED PRIVATE USE
+2. LICENSE REQUIRED
 
-You are granted a free, personal, non-exclusive, non-transferable
-license to install and use CyberDaemon for private, non-commercial
-purposes.
-
-This permission does not include the right to redistribute or
-commercially exploit the software.
-
-3. RESTRICTIONS
-
-Without prior written permission from the copyright holder, you
-may not:
-
-- Sell or commercially distribute CyberDaemon.
-- Publish, redistribute or sublicense copies of CyberDaemon.
-- Modify, adapt or publish derivative versions of CyberDaemon.
-- Repackage CyberDaemon as another product.
-- Use CyberDaemon or its source code as the basis for a competing
-  commercial product.
-- Claim ownership of CyberDaemon or its original source code.
-
-4. COMMERCIAL USE
-
-Commercial use, commercial distribution, licensing to customers
-and incorporation into commercial products require a separate
-written agreement with the copyright holder.
-
-5. THIRD-PARTY COMPONENTS
-
-Third-party libraries, dependencies and other separately licensed
-components remain subject to their respective licenses.
-
-This license does not replace or override those licenses.
-
-6. NO WARRANTY
-
-CyberDaemon is provided "AS IS", without warranties of any kind,
-to the extent permitted by applicable law.
-
-7. RESERVATION OF RIGHTS
-
-All rights not expressly granted by this license are reserved
+Use of CyberDaemon is permitted only under a valid license expressly granted
 by the copyright holder.
 
-8. APPLICABLE LAW
+A personal license may be granted to one natural person for that person's own
+private, non-commercial use. It is individual and may not be shared with other
+people. The number of permitted devices, duration, fees and any other
+conditions are determined by the personal license issued to that user.
 
-This license is subject to applicable law. Mandatory statutory
-rights and exceptions remain unaffected.
+A commercial license is required for use in or for a business, company,
+professional activity, paid service, commercial product or other commercial
+purpose. Commercial use requires a separate written agreement with the
+copyright holder.
+
+A download, installation, public source-code repository or access to a package
+does not by itself grant a license. Any complimentary or specially discounted
+license must be expressly granted by the copyright holder; there is no general
+right to free use.
+
+3. NO REDISTRIBUTION OR BUNDLING
+
+Unless the copyright holder has given prior written permission, you must not,
+directly or indirectly:
+
+- copy, publish, distribute, sell, rent, lend, sublicense or otherwise make
+  CyberDaemon or copies of it available to third parties;
+- upload or mirror CyberDaemon, its source code or its binary packages on a
+  third-party website, server, download service or package repository;
+- bundle, include, integrate, preinstall or ship CyberDaemon as part of another
+  product, application, operating system, Linux distribution or software
+  collection;
+- include CyberDaemon in a Linux distribution, distribution derivative,
+  respin, remix, spin, custom operating-system image, live image, installation
+  medium, appliance image or third-party package repository;
+- repackage, rebrand or publish CyberDaemon under another name or as part of a
+  modified or combined distribution.
+
+This restriction applies whether the distribution is free of charge or sold,
+and whether CyberDaemon is included by default, offered as an optional package,
+or made available through the distribution's own repositories.
+
+Only distribution channels expressly operated or authorized in writing by the
+copyright holder may distribute official CyberDaemon releases.
+
+4. NO MODIFICATION OR DERIVATIVE DISTRIBUTION
+
+Unless the copyright holder has given prior written permission, you must not
+modify, adapt, translate, merge, transform or create derivative works based on
+CyberDaemon, or publish, distribute or make such modified or derivative
+versions available to others.
+
+You must not remove or alter copyright notices, license notices, attribution,
+branding or other proprietary notices.
+
+Nothing in this section prohibits an act that cannot lawfully be restricted
+under mandatory applicable law.
+
+5. NO TRANSFER OR SUBLICENSING
+
+A license is personal to the person or organization to which it is issued. It
+may not be transferred, sublicensed, shared, resold or assigned without the
+copyright holder's prior written permission.
+
+6. THIRD-PARTY COMPONENTS
+
+Certain components may be supplied by third parties and remain subject to
+their own license terms. Those terms apply to the relevant third-party
+components only and do not grant rights to CyberDaemon as a whole. Applicable
+third-party license texts and notices are provided in the project's
+third-party license directory where required.
+
+7. TERMINATION
+
+Any license granted under these terms terminates automatically if you breach
+its conditions. Upon termination, you must stop using CyberDaemon and delete
+all copies in your possession or control, except where retention is required
+by applicable law.
+
+The copyright holder may pursue any remedies available under applicable law
+for unauthorized use, copying, modification or distribution.
+
+8. NO WARRANTY
+
+To the maximum extent permitted by applicable law, CyberDaemon is provided
+"AS IS", without warranty of any kind, express or implied, including warranties
+of merchantability, fitness for a particular purpose and non-infringement.
+The copyright holder is not liable for indirect or consequential loss arising
+from use of the software, subject to mandatory statutory rights that cannot be
+excluded.
+
+9. APPLICABLE LAW
+
+This license is governed by the laws of the Federal Republic of Germany.
+Mandatory statutory rights remain unaffected.
+
+10. RIGHTS RESERVED
+
+All rights not expressly granted in writing are reserved by the copyright
+holder.
 
 Copyright holder:
-
-Frank Theismann
-CyberDaemon
+Frank Theismann / CyberDaemon
+Germany

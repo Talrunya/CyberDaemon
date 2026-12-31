@@ -107,7 +107,10 @@ def inspect_native_backend(
     elif any(re.search(r"(?:^|/)\d+-[^:]+:\d+\.\d+$", path) for path in normalized):
         backend = "libusb"
         native_name = next((p for p in libraries if "hidapi-libusb" in p.lower()), None)
-        verified = native_name is not None
+        verified = (
+            native_name is not None
+            or any("libusb-1.0" in item.lower() for item in libraries)
+        )
     elif "libhidapi-hidraw" in lower_libraries:
         backend = "hidraw"
         native_name = next((p for p in libraries if "hidapi-hidraw" in p.lower()), None)

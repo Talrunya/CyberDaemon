@@ -7,22 +7,49 @@ __pycache__/
 profiles/
 profiles.json
 
-# Build directories
-build/
-build_tmp/
-build-appimage/
-build-appimage-python/
-build_python_appimage/
-CyberDaemon_AppDir/
-
-# Release output
-cyberdaemon/
-dist/
-
-# Nuitka / packaging
+# Build and packaging output
+/build/
+/build_tmp/
+/build-appimage/
+/build-appimage-python/
+/build_python_appimage/
+/CyberDaemon_AppDir/
+/cyberdaemon/
+/dist/
+/pkg/
+/src/
 *.build/
 *.dist/
 *.onefile-build/
+
+# Locally built distribution packages (release assets are uploaded separately)
+/*.pkg.tar.*
+/*.deb
+/*.rpm
+
+# Local archives, backups and scratch exports
+/backups/
+/hardware_org/
+/ui_org/
+/Archive.tar.gz
+/Archive.zip
+/*.tar.gz
+*.backup-*
+*.backup
+*.bak
+*.bak-*
+*.old
+*.pre-*
+*.failed-*
+*.crash-backup-*
+
+# Debian package build output
+/debian/*.debhelper.log
+/debian/*.substvars
+/debian/debhelper-build-stamp
+/debian/files
+/debian/*.changes
+/debian/*.buildinfo
 
 # IDE / editor
 .vscode/
@@ -31,3 +58,36 @@ dist/
 # OS
 .DS_Store
 Thumbs.db
+
+# Local backups and recovery copies
+backups/
+*.bak
+*.bak-*
+*.backup-*
+*.pre-*
+*.old
+*.orig
+*.failed-*
+*.crash-backup-*
+
+# Local package build outputs
+*.pkg.tar.zst
+*.deb
+*.rpm
+*.tar.gz
+*.zip
+
+# Debian package build artifacts (keep debian/ packaging sources)
+debian/*.debhelper.log
+debian/*.substvars
+debian/debhelper-build-stamp
+debian/files
+
+# Local development copies / legacy trees
+hardware_org/
+ui_org/
+README.txt
+
+# Debian generated build directories
+/debian/.debhelper/
+/debian/cyberdaemon/

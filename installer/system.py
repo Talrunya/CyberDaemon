@@ -11,7 +11,7 @@ OS_RELEASE = Path("/etc/os-release")
 
 ARCH_IDS = {"arch", "cachyos", "manjaro", "endeavouros", "garuda"}
 DEBIAN_IDS = {"debian", "ubuntu", "linuxmint", "pop", "neon", "elementary", "zorin"}
-FEDORA_IDS = {"fedora", "rhel", "centos", "rocky", "almalinux", "ol"}
+FEDORA_IDS = {"fedora", "nobara", "rhel", "centos", "rocky", "almalinux", "ol"}
 SUPPORTED_ARCHITECTURES = {"x86_64", "aarch64"}
 
 
@@ -77,13 +77,19 @@ def detect_system() -> SystemInfo:
     architecture = platform.machine().lower()
     family = detect_family(os_id, os_like)
 
-    managers = {"arch": "pacman", "debian": "apt", "fedora": "dnf"}
-    manager_name = managers.get(family)
-    package_manager = manager_name if manager_name and shutil.which(manager_name) else None
+    managers = {
+        "arch": ("pacman",),
+        "debian": ("apt",),
+        "fedora": ("dnf5", "dnf"),
+    }
+    package_manager = next(
+        (candidate for candidate in managers.get(family, ()) if shutil.which(candidate)),
+        None,
+    )
 
     recognized = family != "unknown"
     supported_architecture = architecture in SUPPORTED_ARCHITECTURES
-    backend_available = family in {"arch", "debian"} and package_manager is not None
+    backend_available = family in {"arch", "debian", "fedora"} and package_manager is not None
 
     if not recognized:
         reason = "Linux-Distribution wird nicht erkannt."

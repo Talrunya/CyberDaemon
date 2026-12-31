@@ -12,7 +12,9 @@ from typing import Callable
 
 
 class ArchBackend:
-    RELEASE_API = "https://api.github.com/repos/Talrunya/CyberDaemon/releases/tags/v0.1.0-beta.5"
+    RELEASE_API = "https://api.github.com/repos/Talrunya/CyberDaemon/releases/tags/v0.1.0-beta.7"
+    PACKAGE_NAME = "cyberdaemon-0.1.0_beta-7-any.pkg.tar.zst"
+    RELEASE_DOWNLOAD_PREFIX = "https://github.com/Talrunya/CyberDaemon/releases/download/"
 
     def __init__(self):
         self.project_dir = Path(__file__).resolve().parents[2]
@@ -45,11 +47,6 @@ class ArchBackend:
         )
         return result.stdout.strip() if result.returncode == 0 else None
 
-    def local_package(self) -> Path | None:
-        packages = list(self.project_dir.glob("cyberdaemon-*.pkg.tar.zst"))
-        packages = [path for path in packages if path.is_file()]
-        return max(packages, key=lambda path: path.stat().st_mtime) if packages else None
-
     def download_package(self) -> Path:
         self.log("Rufe GitHub-Release ab ...")
         request = urllib.request.Request(
@@ -59,11 +56,15 @@ class ArchBackend:
             release = json.loads(response.read().decode("utf-8"))
 
         asset = next(
-            (item for item in release.get("assets", []) if item.get("name", "").endswith(".pkg.tar.zst")),
+            (item for item in release.get("assets", []) if item.get("name") == self.PACKAGE_NAME),
             None
         )
         if asset is None:
-            raise RuntimeError("Im GitHub-Release ist noch kein Arch-Paket angehängt.")
+            raise RuntimeError("Das Arch-Paket fehlt im GitHub-Release: " + self.PACKAGE_NAME)
+
+        download_url = asset.get("browser_download_url", "")
+        if not download_url.startswith(self.RELEASE_DOWNLOAD_PREFIX):
+            raise RuntimeError("Unerwartete Download-Adresse im GitHub-Release.")
 
         expected = asset.get("digest", "")
         if not expected.startswith("sha256:"):
@@ -79,7 +80,7 @@ class ArchBackend:
         try:
             with temporary:
                 request = urllib.request.Request(
-                    asset["browser_download_url"],
+                    download_url,
                     headers={"User-Agent": "CyberDaemon-Installer"}
                 )
                 with urllib.request.urlopen(request, timeout=60) as response:
@@ -100,10 +101,7 @@ class ArchBackend:
         return package
 
     def get_package(self) -> tuple[Path, bool]:
-        package = self.local_package()
-        if package is not None:
-            self.log("Verwende lokales Paket: {}".format(package.name))
-            return package, False
+        """Always download and verify the pinned GitHub release package."""
         return self.download_package(), True
 
     def run_privileged(self, arguments: list[str]) -> None:

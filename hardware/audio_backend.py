@@ -217,10 +217,17 @@ def _wireplumber_running() -> bool:
 
 
 def _parse_pulse_server_name(output: str) -> str | None:
+    # pactl localizes its output labels according to the user locale.
+    # Accept both English and German labels.
+    server_name_keys = {
+        "server name",
+        "name des servers",
+    }
+
     for line in output.splitlines():
         key, separator, value = line.partition(":")
 
-        if separator and key.strip().lower() == "server name":
+        if separator and key.strip().casefold() in server_name_keys:
             return value.strip() or None
 
     return None

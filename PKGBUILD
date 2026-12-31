@@ -2,7 +2,7 @@
 
 pkgname=cyberdaemon
 pkgver=0.1.0_beta
-pkgrel=5
+pkgrel=7
 pkgdesc="Linux control software for CORSAIR HS80 MAX Wireless"
 arch=('any')
 url="https://github.com/Talrunya/CyberDaemon"
@@ -109,7 +109,7 @@ DESKTOP
     # HS80 MAX USB/HID permissions.
     install -d "$pkgdir/usr/lib/udev/rules.d"
 
-    cat > "$pkgdir/usr/lib/udev/rules.d/70-cyberdaemon-hs80.rules" <<'UDEV'
-SUBSYSTEM=="hidraw", KERNEL=="hidraw*", ATTRS{idVendor}=="1b1c", ATTRS{idProduct}=="0a97", TAG+="uaccess"
-UDEV
+    install -Dm644 \
+        "$projectdir/debian/70-cyberdaemon.rules" \
+        "$pkgdir/usr/lib/udev/rules.d/70-cyberdaemon-hs80.rules"
 }

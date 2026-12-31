@@ -2,223 +2,198 @@
 
 ### Native Linux control software for the CORSAIR HS80 MAX Wireless
 
-CyberDaemon is a native Linux control suite for the **CORSAIR HS80 MAX Wireless** headset.
+CyberDaemon is a native Linux control suite for the **CORSAIR HS80 MAX Wireless** headset. It provides Linux users with an alternative to Windows-only control software and integrates headset controls with the Linux desktop.
 
-The project was created to provide Linux users with an alternative to Windows-only control software and to bring proper headset integration to the Linux desktop.
+> **Beta software — version 0.1.0-beta.7**
+>
+> Beta 7 has been built and functionally tested on Arch Linux/CachyOS, Debian 13 and Nobara 44. The graphical installer and distribution-specific package backends have also been tested on these systems. Compatibility with other distributions and hardware revisions is not guaranteed.
 
-> **BETA SOFTWARE**
->
-> CyberDaemon is currently in public beta.
->
-> The Arch Linux / CachyOS package has been installed and tested successfully. The Debian package has been built and its contents checked, but has not yet been tested on a real Debian installation.
->
-> Feedback, bug reports and testing are very welcome.
+Feedback, bug reports and testing are welcome.
 
 ---
 
 ## Features
 
-### 🎧 Headset
+### Headset
 
 - CORSAIR HS80 MAX Wireless support
-- USB HID communication
-- Battery status
-- Firmware information
-- Microphone mute status
+- USB HID communication and receiver integration
+- Battery, firmware and microphone-mute status
 - Hardware status monitoring
-- Receiver communication
 
-### 🎚 Equalizer
+### Equalizer
 
 - Native PipeWire integration
 - Real-time EQ control
-- Preset support
-- Custom EQ settings
-- Dynamic headset sink detection
-- EQ status monitoring
+- Presets and custom settings
+- Dynamic headset sink detection and EQ status monitoring
 
-### 🔊 7.1 Surround
+### 7.1 Surround
 
 - PipeWire-based surround processing
-- HeSuVi / HRIR support
+- HeSuVi / HRIR support, including bundled SADIE D1 HRIR data
 - Automatic audio graph handling
-- Surround enable / disable from CyberDaemon
-- Designed to work without Windows-only software
+- Enable or disable surround processing from CyberDaemon
 
-### 🎤 Sidetone
+### Sidetone and microphone
 
-- Hardware sidetone control
-- Adjustable sidetone level
-- Direct HID communication with the headset
+- Hardware sidetone control and adjustable level
+- Microphone controls and boost
 - Profile integration
 
-### 💡 RGB Lighting
+### RGB lighting
 
-- RGB control for the headset
-- Brightness control
-- Color selection
-- Preset colors
-- Custom RGB colors
-- Lighting effects
-- Profile integration
+- Brightness and color selection
+- Preset and custom colors
+- Lighting effects and profile integration
 
-### 👤 Profiles
+### Profiles and settings
 
-Profiles can store headset settings, including:
+- Store equalizer, lighting, sidetone and surround settings
+- Headset auto power-off timer
+- Firmware information and update checking
+- Linux system tray, desktop autostart, minimize-to-tray and notifications
 
-- Equalizer
-- Lighting
-- Sidetone
-- Surround configuration
-
-Profiles are stored in the user's configuration directory:
+User profiles are stored outside the application directory:
 
 ```text
 ~/.config/CyberDaemon/profiles.json
 ```
 
-### ⚙ Settings
+---
 
-- Headset auto power-off timer
-- Firmware information
-- Firmware update checking
-- System integration
+## Supported distributions
 
-### 🖥 System Integration
+The Beta 7 installer provides native package installation for these distribution families:
 
-- Linux system tray
-- Start with the desktop
-- Minimize to tray
-- Profile switching
-- Tray notifications
+| Distribution | Installer backend | Package |
+|---|---|---|
+| Arch Linux, CachyOS and compatible Arch derivatives | pacman | `.pkg.tar.zst` |
+| Debian 13 and compatible Debian/Ubuntu derivatives | APT | `.deb` |
+| Fedora and Nobara | DNF / DNF5 | `.rpm` |
+
+The installer detects the distribution, prepares required dependencies, downloads the matching package from GitHub Releases, verifies its SHA-256 digest and invokes the native package manager. Administrative actions are handled through the system's privilege escalation mechanism.
+
+Other derivatives may be detected through `/etc/os-release` and `ID_LIKE`, but are not individually certified. Package availability and dependency names can differ between releases.
 
 ---
 
 ## Installation
 
-Prebuilt native packages are provided through the GitHub Releases page.
+### Recommended: graphical installer
 
-**Download:** [CyberDaemon Releases](https://github.com/Talrunya/CyberDaemon/releases)
+The graphical installer is the recommended way to install or update CyberDaemon. It prepares the runtime requirements and then opens the installer interface.
+
+1. Open a terminal in your home directory.
+2. Download or clone the repository:
+
+```bash
+git clone https://github.com/Talrunya/CyberDaemon.git
+cd CyberDaemon
+```
+
+3. Start the bootstrap installer as your normal desktop user (do **not** run it as root):
+
+```bash
+./install.sh
+```
+
+The bootstrap detects the Linux distribution and installs the GUI/runtime prerequisites using the distribution's package manager. It then starts the graphical CyberDaemon Installer. Inside the GUI, choose **Installieren / Aktualisieren**. The installer downloads the matching native package from the GitHub release and checks its SHA-256 digest before installation.
+
+The first prerequisite setup may request administrator authentication. Keep the terminal open while `install.sh` is preparing the installer; the graphical package-installation workflow then continues in the installer window.
 
 ### Arch Linux / CachyOS
 
-Download the Arch package from the latest beta release.
+**Graphical installer (recommended):** follow the steps above. The installer uses `pacman` and the Arch package from the release.
 
-Install it using:
+**Manual package installation:** download the Arch `.pkg.tar.zst` asset from the [GitHub Releases](https://github.com/Talrunya/CyberDaemon/releases) page and run:
 
 ```bash
-sudo pacman -U cyberdaemon-0.1.0_beta-1-any.pkg.tar.zst
+sudo pacman -U ./cyberdaemon-0.1.0_beta-7-any.pkg.tar.zst
 ```
 
-Start CyberDaemon from your application menu or by running:
+Launch CyberDaemon from the application menu or run:
 
 ```bash
 cyberdaemon
 ```
 
-The Arch Linux / CachyOS package has been installed and tested successfully.
+### Debian / Ubuntu and derivatives
 
-### Debian-based distributions
+**Graphical installer (recommended):** follow the steps above. The installer uses APT and the Debian package from the release.
 
-Download the Debian package from the latest beta release.
-
-Install it using:
+**Manual package installation:** download the `.deb` asset from [GitHub Releases](https://github.com/Talrunya/CyberDaemon/releases) and run:
 
 ```bash
-sudo apt install ./cyberdaemon_0.1.0~beta-1_all.deb
+sudo apt install ./cyberdaemon_0.1.0~beta7-1_all.deb
 ```
 
-Start CyberDaemon from your application menu.
+Launch CyberDaemon from the application menu or run `cyberdaemon` where available.
 
-**Testing status:** The Debian package has been built and its package metadata and contents have been checked. Installation and runtime testing on a real Debian system are still pending.
+### Fedora / Nobara
 
-Please report installation problems and missing dependencies through GitHub Issues.
+**Graphical installer (recommended):** follow the steps above. The installer uses DNF (or DNF5 where available) and the RPM package from the release.
+
+**Manual package installation:** download the `.rpm` asset from [GitHub Releases](https://github.com/Talrunya/CyberDaemon/releases) and run:
+
+```bash
+sudo dnf install ./cyberdaemon-0.1.0~beta7-1.noarch.rpm
+```
+
+On Nobara systems using DNF5, `dnf5 install` may be used instead:
+
+```bash
+sudo dnf5 install ./cyberdaemon-0.1.0~beta7-1.noarch.rpm
+```
+
+Launch CyberDaemon from the application menu or run `cyberdaemon`.
 
 ---
 
 ## Requirements
 
-CyberDaemon is designed for Linux and currently targets the CORSAIR HS80 MAX Wireless.
+- CORSAIR HS80 MAX Wireless headset and USB receiver
+- Supported x86_64 or aarch64 Linux system (package availability may vary)
+- Python and PySide6 for the graphical installer/runtime
+- PipeWire and WirePlumber for audio integration
+- `wpctl`, `pw-cli` and `pactl` for audio inspection/control
+- USB/HID device access to the headset receiver
 
-### Hardware
-
-- CORSAIR HS80 MAX Wireless
-- USB access to the headset receiver
-
-### Audio features
-
-For Equalizer and Surround functionality:
-
-- PipeWire
-- WirePlumber
-- `wpctl`
-- `pw-cli`
-
-For 7.1 surround processing:
-
-- HeSuVi-compatible HRIR data
-
-The availability and configuration of audio components can vary between Linux distributions.
+The availability and configuration of audio components can vary by distribution and desktop environment.
 
 ---
 
-## Supported Hardware
+## Supported hardware
 
-Currently, the main supported device is:
-
-- CORSAIR HS80 MAX Wireless
-
-Other CORSAIR devices are not guaranteed to work.
+The primary supported device is the **CORSAIR HS80 MAX Wireless**. Other CORSAIR devices are not guaranteed to work.
 
 ---
 
-## Development
+## Configuration and data
 
-CyberDaemon is written in Python using:
+User-specific data is stored separately from the system application files:
 
-- Python
-- PySide6
-- hidapi
-- PipeWire
-- Qt
-
-The project is developed primarily on Arch Linux / CachyOS.
-
-The application source code and development files are maintained in this repository.
-
----
-
-## Configuration
-
-User-specific configuration is stored outside the application directory.
-
-**Profiles:**
+**Profiles**
 
 ```text
 ~/.config/CyberDaemon/profiles.json
 ```
 
-**Autostart:**
+**Desktop autostart**
 
 ```text
 ~/.config/autostart/cyberdaemon.desktop
 ```
 
-This keeps user configuration separate from the application itself.
+Package removal does not intentionally delete user profiles or custom sounds in the user's configuration directory.
 
 ---
 
-## Beta Testing
+## Beta testing and issue reports
 
-CyberDaemon is currently being developed as a public beta.
+CyberDaemon is beta software. Some behavior may depend on the Linux distribution, PipeWire setup, USB/HID permissions, desktop environment and CORSAIR firmware version. Firmware update functionality is still under development, and not every feature has been tested on every supported derivative.
 
-If you own a CORSAIR HS80 MAX Wireless and use Linux, please help test CyberDaemon.
-
-We are particularly interested in feedback from users running different distributions and desktop environments.
-
-### Useful information when reporting a problem
-
-Please include:
+When reporting a problem, include:
 
 - Linux distribution and version
 - Desktop environment
@@ -228,43 +203,22 @@ Please include:
 - Steps to reproduce the problem
 - Relevant error messages
 
-Please do not post private information, authentication tokens or personal configuration files.
+Do not post passwords, authentication tokens or private configuration files.
 
-### Reporting issues
-
-Bug reports and suggestions are welcome through the GitHub issue tracker:
-
-[Report a problem on GitHub](https://github.com/Talrunya/CyberDaemon/issues)
-
-The goal of this beta is to improve compatibility and make CyberDaemon reliable on as many Linux systems as possible.
+Report bugs and suggestions through the [GitHub issue tracker](https://github.com/Talrunya/CyberDaemon/issues).
 
 ---
 
-## Known Limitations
+## Development
 
-CyberDaemon is still beta software.
-
-Some functionality may depend on:
-
-- Linux distribution
-- PipeWire configuration
-- USB/HID permissions
-- Desktop environment
-- HeSuVi / HRIR configuration
-- CORSAIR firmware version
-
-Firmware update functionality is still under development.
-
-Not every feature has been tested on every Linux distribution.
+CyberDaemon is written in Python and uses PySide6/Qt, hidapi and PipeWire. The project is developed primarily on Arch Linux/CachyOS, with package builds and compatibility tests performed on the target distributions.
 
 ---
 
 ## Project
 
 **CyberDaemon // HS80 MAX**
-
 Native Linux control software for the CORSAIR HS80 MAX Wireless.
 
-**Version:** 0.1.0-beta
-
+**Version:** 0.1.0-beta.7
 **Status:** Public Beta

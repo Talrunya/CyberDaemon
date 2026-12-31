@@ -30,7 +30,7 @@ esac
 case " $OS_ID $OS_LIKE " in
     *" arch "*|*" cachyos "*|*" manjaro "*|*" endeavouros "*|*" garuda "*) DISTRO_FAMILY="arch" ;;
     *" debian "*|*" ubuntu "*|*" linuxmint "*|*" pop "*) DISTRO_FAMILY="debian" ;;
-    *" fedora "*|*" rhel "*|*" centos "*|*" rocky "*|*" almalinux "*) DISTRO_FAMILY="fedora" ;;
+    *" nobara "*|*" fedora "*|*" rhel "*|*" centos "*|*" rocky "*|*" almalinux "*) DISTRO_FAMILY="fedora" ;;
     *) fail "Nicht unterstützte Distribution: $OS_ID ($OS_LIKE)" ;;
 esac
 
@@ -72,7 +72,26 @@ case "$DISTRO_FAMILY" in
         fi
         ;;
     fedora)
-        fail "Fedora erkannt. Das Fedora-Backend wird nach dem VM-Test freigeschaltet."
+        DNF=$(command -v dnf5 || command -v dnf || true)
+        [ -n "$DNF" ] || fail "Weder dnf5 noch dnf wurde gefunden."
+        log "Installiere Fedora/Nobara-Voraussetzungen mit $(basename "$DNF")."
+        FEDORA_PACKAGES="python3 python3-pyside6 python3-hid qt6-qtsvg pipewire wireplumber pulseaudio-utils polkit"
+        if command -v pkexec >/dev/null 2>&1; then
+            if ! pkexec "$DNF" install -y $FEDORA_PACKAGES; then
+                log "PolicyKit-Autorisierung fehlgeschlagen. Verwende sudo, falls verfügbar."
+                if command -v sudo >/dev/null 2>&1; then
+                    sudo "$DNF" install -y $FEDORA_PACKAGES
+                else
+                    command -v su >/dev/null 2>&1 || fail "Weder pkexec, sudo noch su verfügbar."
+                    su -c "$DNF install -y $FEDORA_PACKAGES"
+                fi
+            fi
+        elif command -v sudo >/dev/null 2>&1; then
+            sudo "$DNF" install -y $FEDORA_PACKAGES
+        else
+            command -v su >/dev/null 2>&1 || fail "Weder pkexec, sudo noch su verfügbar."
+            su -c "$DNF install -y $FEDORA_PACKAGES"
+        fi
         ;;
 esac
 

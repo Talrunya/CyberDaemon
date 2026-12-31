@@ -45,16 +45,26 @@ class USBDevicePermission:
     writable: bool
     backend: str = "unknown"
     hid_path: str | None = None
-    openable: bool = False
+    openable: bool | None = None
     uevent: dict[str, str] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
 
     @property
     def accessible(self) -> bool:
-        return bool(
-            self.recognized_hs80 and self.exists and self.readable
-            and self.writable and self.openable
-        )
+        if not (
+            self.recognized_hs80
+            and self.exists
+            and self.readable
+            and self.writable
+        ):
+            return False
+
+        # libusb permissions are evaluated from the USB device node.
+        # Do not open a second handle while CyberDaemon may own the device.
+        if self.backend == "libusb":
+            return True
+
+        return self.openable is True
 
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)
@@ -130,7 +140,7 @@ def _current_user_groups() -> list[str]:
 
 def _usb_node_from_hidapi_path(path: str) -> Path | None:
     """Map libusb HIDAPI path like 1-3:1.4 to its /dev/bus/usb node."""
-    match = re.fullmatch(r"(\d+)-[^:]+:\d+", path)
+    match = re.fullmatch(r"(\d+-[^:]+):\d+\.\d+", path)
     if not match:
         return None
     sysfs_device = Path("/sys/bus/usb/devices") / match.group(1)
@@ -160,7 +170,7 @@ def _interface_for_hidraw(path: str) -> str | None:
 def _node_for_interface(interface: HIDInterface, backend: str) -> Path | None:
     if interface.path.startswith("/dev/"):
         return Path(interface.path)
-    if backend == "libusb" or re.fullmatch(r"\d+-[^:]+:\d+", interface.path):
+    if backend == "libusb" or re.fullmatch(r"\d+-[^:]+:\d+\.\d+", interface.path):
         return _usb_node_from_hidapi_path(interface.path)
     return None
 
@@ -194,8 +204,9 @@ def _inspect_interface(interface: HIDInterface, backend: str) -> USBDevicePermis
         except OSError as exc:
             errors.append(f"Geräteknoten nicht zugänglich: {exc}")
 
-    openable = False
-    if exists:
+    openable: bool | None = None
+    if exists and backend != "libusb":
+        openable = False
         try:
             probe = open_hid_device(interface.path, nonblocking=True)
             probe.close()
@@ -428,7 +439,7 @@ def print_usb_permission_report(report: USBPermissionReport) -> None:
         print("- " + warning)
     print("\n=== Summary ===")
     print(f"At least one usable interface: {report.hs80_any_accessible}")
-    print(f"All openable interfaces usable: {report.hs80_all_accessible}")
+    print(f"All interfaces have required access permissions: {report.hs80_all_accessible}")
 
 
 def _main() -> int:

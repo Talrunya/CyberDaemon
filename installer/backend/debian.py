@@ -12,8 +12,8 @@ from typing import Callable
 
 
 class DebianBackend:
-    RELEASE_API = "https://api.github.com/repos/Talrunya/CyberDaemon/releases/tags/v0.1.0-beta.5-debian-test.3"
-    PACKAGE_NAME = "cyberdaemon_0.1.0.beta5-2_all.deb"
+    RELEASE_API = "https://api.github.com/repos/Talrunya/CyberDaemon/releases/tags/v0.1.0-beta.7"
+    PACKAGE_NAME = "cyberdaemon_0.1.0~beta7-1_all.deb"
     RELEASE_DOWNLOAD_PREFIX = "https://github.com/Talrunya/CyberDaemon/releases/download/"
 
     def __init__(self):
@@ -72,7 +72,7 @@ class DebianBackend:
         )
         if asset is None:
             raise RuntimeError(
-                "Das Debian-Paket fehlt im GitHub-Testrelease: " + self.PACKAGE_NAME
+                "Das Debian-Paket fehlt im GitHub-Release: " + self.PACKAGE_NAME
             )
 
         expected = asset.get("digest", "")
@@ -83,7 +83,7 @@ class DebianBackend:
         if not download_url.startswith(self.RELEASE_DOWNLOAD_PREFIX):
             raise RuntimeError("Unerwartete Download-Adresse im GitHub-Release.")
 
-        self.log("Lade {} von GitHub herunter ...".format(self.PACKAGE_NAME))
+        self.log("Lade {} von GitHub herunter ...".format(asset["name"]))
         self.progress(20)
 
         digest = hashlib.sha256()

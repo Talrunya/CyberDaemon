@@ -230,7 +230,12 @@ class PipeWireSurround:
                 continue
             if props.get("device.api") != "alsa":
                 continue
-            if props.get("device.bus") != "usb":
+            device_bus = str(props.get("device.bus") or "").strip().lower()
+            alsa_components = str(props.get("alsa.components") or "").replace(" ", "").lower()
+            corsair_usb = "usb1b1c:0a97" in alsa_components
+
+            # Preserve generic USB detection and support missing device.bus metadata.
+            if device_bus != "usb" and not corsair_usb:
                 continue
 
             node_name = props.get("node.name")
