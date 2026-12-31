@@ -472,241 +472,294 @@ class OverviewPage(QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
 
-        self.setObjectName("overviewPage")
-
         root = QVBoxLayout(self)
-        root.setContentsMargins(22, 18, 22, 18)
-        root.setSpacing(12)
+        root.setContentsMargins(
+            32,
+            27,
+            28,
+            27,
+        )
+        root.setSpacing(13)
 
         # ====================================================
-        # PAGE HEADER
+        # HEADER
         # ====================================================
 
         header = QHBoxLayout()
-        header.setContentsMargins(2, 0, 2, 2)
-        header.setSpacing(12)
+        header.setContentsMargins(0, 0, 0, 0)
 
-        header_titles = QVBoxLayout()
-        header_titles.setSpacing(3)
+        titles = QVBoxLayout()
+        titles.setSpacing(2)
 
         title = QLabel("DEVICE OVERVIEW")
         title.setObjectName("pageTitle")
         title.setStyleSheet(
             """
             QLabel {
-                color: #eafaff;
-                font-size: 29px;
+                font-size: 39px;
                 font-weight: 900;
-                letter-spacing: 1.2px;
+                letter-spacing: 1px;
                 background: transparent;
             }
             """
         )
 
-        subtitle = QLabel("CONNECTED DEVICE  //  LIVE SYSTEM STATUS")
+        subtitle = QLabel(
+            "H S 8 0   M A X   / /   S Y S T E M   S T A T U S"
+        )
         subtitle.setStyleSheet(
             f"""
             QLabel {{
                 color: {CYAN};
-                font-size: 9px;
+                font-size: 11px;
                 font-weight: 900;
-                letter-spacing: 2.4px;
+                letter-spacing: 3px;
                 background: transparent;
             }}
             """
         )
 
-        header_titles.addWidget(title)
-        header_titles.addWidget(subtitle)
-        header.addLayout(header_titles)
-        header.addStretch(1)
+        titles.addWidget(title)
+        titles.addWidget(subtitle)
 
-        header_tagline = QLabel("PLAY  /  CONTROL  /  ENJOY")
-        header_tagline.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        header_tagline.setStyleSheet(
+        header.addLayout(titles)
+        header.addStretch()
+
+        marketing = QVBoxLayout()
+        marketing.setSpacing(5)
+
+        premium = QLabel(
+            "P R E M I U M   W I R E L E S S   G A M I N G   H E A D S E T"
+        )
+        premium.setAlignment(Qt.AlignRight)
+        premium.setStyleSheet(
             f"""
             QLabel {{
-                color: {MAGENTA};
+                color: {CYAN};
                 font-size: 10px;
                 font-weight: 900;
-                letter-spacing: 2.1px;
+                letter-spacing: 2px;
                 background: transparent;
             }}
             """
         )
-        header.addWidget(header_tagline)
+
+        marketing_sub = QLabel(
+            "S O U N D   / /   C O N T R O L   / /   Y O U R   W A Y"
+        )
+        marketing_sub.setAlignment(Qt.AlignRight)
+        marketing_sub.setStyleSheet(
+            f"""
+            QLabel {{
+                color: {TEXT_SECONDARY};
+                font-size: 8px;
+                font-weight: 800;
+                letter-spacing: 2px;
+                background: transparent;
+            }}
+            """
+        )
+
+        marketing.addWidget(premium)
+        marketing.addWidget(marketing_sub)
+
+        header.addLayout(marketing)
+
         root.addLayout(header)
 
         # ====================================================
-        # MAIN WIDE DASHBOARD
+        # GRID
         # ====================================================
 
-        dashboard = QGridLayout()
-        dashboard.setContentsMargins(0, 0, 0, 0)
-        dashboard.setHorizontalSpacing(12)
-        dashboard.setVerticalSpacing(12)
-        dashboard.setColumnStretch(0, 108)
-        dashboard.setColumnStretch(1, 100)
-        dashboard.setRowStretch(0, 115)
-        dashboard.setRowStretch(1, 78)
+        grid = QGridLayout()
+        grid.setContentsMargins(0, 0, 0, 0)
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(14)
+
+        # Width proportions match the target:
+        # device ~= 1.35x each right-hand card.
+        grid.setColumnStretch(0, 135)
+        grid.setColumnStretch(1, 100)
+        grid.setColumnStretch(2, 100)
 
         # ====================================================
-        # HERO / CONNECTED HEADSET
+        # DEVICE CARD
         # ====================================================
 
-        hero = CyberCard(
-            "CONNECTED DEVICE  //  HS80 MAX",
+        headset = CyberCard(
+            "DEVICE // HS80 MAX",
             CYAN,
             "◇",
         )
-        hero_body = QWidget()
-        hero_layout = QHBoxLayout(hero_body)
-        hero_layout.setContentsMargins(5, 5, 5, 5)
-        hero_layout.setSpacing(12)
-
-        visual_column = QVBoxLayout()
-        visual_column.setContentsMargins(0, 0, 0, 0)
-        visual_column.setSpacing(5)
 
         visual = QLabel()
         visual.setAlignment(Qt.AlignCenter)
-        visual.setMinimumWidth(150)
-        visual.setMinimumHeight(190)
-        headset_pixmap = QPixmap(str(asset("hs80_max.png")))
+        visual.setMinimumHeight(360)
+        visual.setMaximumHeight(380)
+
+        headset_pixmap = QPixmap(
+            str(asset("hs80_max.png"))
+        )
+
         if not headset_pixmap.isNull():
             visual.setPixmap(
                 headset_pixmap.scaled(
-                    250,
-                    245,
+                    340,
+                    330,
                     Qt.KeepAspectRatio,
                     Qt.SmoothTransformation,
                 )
             )
-        visual_column.addWidget(visual, 1)
 
-        brand = QLabel("CORSAIR")
-        brand.setAlignment(Qt.AlignCenter)
-        brand.setStyleSheet(
-            """
-            QLabel {
-                color: #eafaff;
-                font-size: 10px;
-                font-weight: 900;
-                letter-spacing: 3px;
-                background: transparent;
-            }
-            """
-        )
-        visual_column.addWidget(brand)
-        hero_layout.addLayout(visual_column, 5)
+        headset.add_widget(visual)
 
-        details = QVBoxLayout()
-        details.setContentsMargins(2, 5, 2, 5)
-        details.setSpacing(8)
-
-        model = QLabel(
+        device_name = QLabel(
             '<span style="color:#00eaff;">HS80</span> '
             '<span style="color:#ff00b8;">MAX</span>'
         )
-        model.setStyleSheet(
+        device_name.setAlignment(Qt.AlignCenter)
+        device_name.setStyleSheet(
             """
             QLabel {
-                color: #eafaff;
-                font-size: 29px;
+                font-size: 31px;
                 font-weight: 900;
-                letter-spacing: 1.3px;
-                background: transparent;
+                letter-spacing: 2px;
+                background: #02070b;
+                border-radius: 4px;
+                padding: 4px;
             }
             """
         )
-        details.addWidget(model)
 
-        model_description = QLabel("PREMIUM WIRELESS GAMING HEADSET")
-        model_description.setWordWrap(True)
-        model_description.setStyleSheet(
+        headset.add_widget(device_name)
+
+        model = QLabel(
+            "W I R E L E S S   G A M I N G   H E A D S E T"
+        )
+        model.setAlignment(Qt.AlignCenter)
+        model.setStyleSheet(
             f"""
             QLabel {{
                 color: {TEXT_SECONDARY};
-                font-size: 9px;
-                font-weight: 800;
-                letter-spacing: 1.5px;
-                background: transparent;
+                font-size: 8px;
+                font-weight: 900;
+                letter-spacing: 2px;
+                background: #02070b;
+                padding: 6px;
             }}
             """
         )
-        details.addWidget(model_description)
 
-        status_heading = QLabel("DEVICE STATUS")
-        status_heading.setStyleSheet(
-            f"""
-            QLabel {{
-                color: {CYAN};
+        headset.add_widget(model)
+
+        corsair = QLabel("◢  C O R S A I R")
+        corsair.setAlignment(Qt.AlignCenter)
+        corsair.setStyleSheet(
+            """
+            QLabel {
+                color: #edfaff;
                 font-size: 9px;
                 font-weight: 900;
-                letter-spacing: 1.8px;
+                letter-spacing: 3px;
                 background: transparent;
-            }}
+                padding: 1px;
+            }
             """
         )
-        details.addSpacing(7)
-        details.addWidget(status_heading)
 
-        self.device_status_value = self._make_value_box(
-            "●  CONNECTED",
-            green=True,
-            compact=True,
+        headset.add_widget(corsair)
+
+        receiver_row = QHBoxLayout()
+        receiver_row.setSpacing(6)
+
+        receiver_label = QLabel(
+            "▣  USB RECEIVER"
         )
-        self.device_status_value.setMinimumWidth(130)
-        self.device_status_value.setAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        details.addWidget(self.device_status_value, 0, Qt.AlignLeft)
-
-        device_note = QLabel("USB WIRELESS RECEIVER")
-        device_note.setStyleSheet(
+        receiver_label.setStyleSheet(
             f"""
             QLabel {{
                 color: {TEXT_SECONDARY};
                 font-size: 9px;
                 font-weight: 800;
-                letter-spacing: 1.2px;
-                background: transparent;
+                background: #061118;
+                border: 1px solid #087f9c;
+                border-radius: 4px;
+                padding: 7px;
             }}
             """
         )
-        details.addSpacing(5)
-        details.addWidget(device_note)
-        details.addStretch(1)
 
-        hero_layout.addLayout(details, 5)
-        hero.add_widget(hero_body)
-        dashboard.addWidget(hero, 0, 0)
+        self.receiver_overview = QLabel(
+            "●  CONNECTED"
+        )
+        self.receiver_overview.setAlignment(Qt.AlignCenter)
+        self.receiver_overview.setStyleSheet(
+            f"""
+            QLabel {{
+                color: {GREEN};
+                font-size: 9px;
+                font-weight: 900;
+                background: #061118;
+                border: 1px solid #087f9c;
+                border-radius: 4px;
+                padding: 7px;
+            }}
+            """
+        )
+
+        self.receiver_link = QLabel("2.4 GHz")
+        self.receiver_link.setAlignment(Qt.AlignCenter)
+        self.receiver_link.setStyleSheet(
+            f"""
+            QLabel {{
+                color: {TEXT_SECONDARY};
+                font-size: 9px;
+                font-weight: 800;
+                background: #061118;
+                border: 1px solid #087f9c;
+                border-radius: 4px;
+                padding: 7px;
+            }}
+            """
+        )
+
+        receiver_row.addWidget(receiver_label, 1)
+        receiver_row.addWidget(
+            self.receiver_overview,
+            1,
+        )
+        receiver_row.addWidget(
+            self.receiver_link,
+            1,
+        )
+
+        headset.layout.addLayout(receiver_row)
+
+        grid.addWidget(
+            headset,
+            0,
+            0,
+            3,
+            1,
+        )
 
         # ====================================================
-        # LIVE STATUS GRID
+        # BATTERY CARD
         # ====================================================
 
-        status_panel = QWidget()
-        status_grid = QGridLayout(status_panel)
-        status_grid.setContentsMargins(0, 0, 0, 0)
-        status_grid.setHorizontalSpacing(12)
-        status_grid.setVerticalSpacing(12)
-        status_grid.setRowStretch(0, 1)
-        status_grid.setRowStretch(1, 1)
-        status_grid.setColumnStretch(0, 1)
-        status_grid.setColumnStretch(1, 1)
-
-        # ----------------------------------------------------
-        # BATTERY
-        # ----------------------------------------------------
-
-        battery = CyberCard("POWER  //  BATTERY", CYAN, "▣")
-        battery.layout.setContentsMargins(14, 10, 14, 12)
+        battery = CyberCard(
+            "POWER // BATTERY",
+            CYAN,
+            "▣",
+        )
+        battery.layout.setContentsMargins(16, 12, 16, 20)
 
         self.battery_value = QLabel("--%")
         self.battery_value.setStyleSheet(
             f"""
             QLabel {{
                 color: {CYAN};
-                font-size: 34px;
+                font-size: 43px;
                 font-weight: 900;
                 background: transparent;
             }}
@@ -714,16 +767,30 @@ class OverviewPage(QWidget):
         )
 
         self.battery_bar = self._make_progress_bar()
-        self.battery_bar.setFixedHeight(15)
 
-        self.battery_status = QLabel("WAITING FOR DEVICE")
-        self.battery_status.setStyleSheet(
+        battery_status_title = QLabel(
+            "BATTERY STATUS"
+        )
+        battery_status_title.setStyleSheet(
             f"""
             QLabel {{
                 color: {TEXT_SECONDARY};
-                font-size: 9px;
+                font-size: 10px;
+                font-weight: 800;
+                background: transparent;
+            }}
+            """
+        )
+
+        self.battery_status = QLabel(
+            "ONLINE"
+        )
+        self.battery_status.setStyleSheet(
+            f"""
+            QLabel {{
+                color: {GREEN};
+                font-size: 12px;
                 font-weight: 900;
-                letter-spacing: 1px;
                 background: transparent;
             }}
             """
@@ -731,22 +798,33 @@ class OverviewPage(QWidget):
 
         battery.add_widget(self.battery_value)
         battery.add_widget(self.battery_bar)
+        battery.layout.addSpacing(2)
+        battery.add_widget(battery_status_title)
         battery.add_widget(self.battery_status)
-        status_grid.addWidget(battery, 0, 0)
 
-        # ----------------------------------------------------
-        # SYSTEM AUDIO
-        # ----------------------------------------------------
+        grid.addWidget(
+            battery,
+            0,
+            1,
+        )
 
-        volume = CyberCard("AUDIO  //  SYSTEM VOLUME", MAGENTA, "◖")
-        volume.layout.setContentsMargins(14, 10, 14, 12)
+        # ====================================================
+        # VOLUME CARD
+        # ====================================================
+
+        volume = CyberCard(
+            "AUDIO // VOLUME",
+            CYAN,
+            "◖",
+        )
+        volume.layout.setContentsMargins(16, 12, 16, 20)
 
         self.volume_value = QLabel("--%")
         self.volume_value.setStyleSheet(
             f"""
             QLabel {{
                 color: {CYAN};
-                font-size: 34px;
+                font-size: 43px;
                 font-weight: 900;
                 background: transparent;
             }}
@@ -754,16 +832,30 @@ class OverviewPage(QWidget):
         )
 
         self.volume_bar = self._make_progress_bar()
-        self.volume_bar.setFixedHeight(15)
 
-        self.volume_status = QLabel("CHECKING AUDIO")
-        self.volume_status.setStyleSheet(
+        volume_status_title = QLabel(
+            "SYSTEM AUDIO"
+        )
+        volume_status_title.setStyleSheet(
             f"""
             QLabel {{
                 color: {TEXT_SECONDARY};
-                font-size: 9px;
+                font-size: 10px;
+                font-weight: 800;
+                background: transparent;
+            }}
+            """
+        )
+
+        self.volume_status = QLabel(
+            "ACTIVE"
+        )
+        self.volume_status.setStyleSheet(
+            f"""
+            QLabel {{
+                color: {GREEN};
+                font-size: 12px;
                 font-weight: 900;
-                letter-spacing: 1px;
                 background: transparent;
             }}
             """
@@ -771,22 +863,34 @@ class OverviewPage(QWidget):
 
         volume.add_widget(self.volume_value)
         volume.add_widget(self.volume_bar)
+        volume.layout.addSpacing(2)
+        volume.add_widget(volume_status_title)
         volume.add_widget(self.volume_status)
-        status_grid.addWidget(volume, 0, 1)
 
-        # ----------------------------------------------------
-        # MICROPHONE / EXISTING CYBER WAVEFORM
-        # ----------------------------------------------------
+        grid.addWidget(
+            volume,
+            0,
+            2,
+        )
 
-        microphone = CyberCard("MICROPHONE  //  FLIP TO MUTE", CYAN, "♧")
-        microphone.layout.setContentsMargins(14, 10, 14, 12)
+        # ====================================================
+        # MICROPHONE CARD
+        # ====================================================
 
-        self.mic_status = QLabel("●  WAITING")
+        microphone = CyberCard(
+            "MIC // FLIP TO MUTE",
+            CYAN,
+            "♧",
+        )
+
+        self.mic_status = QLabel(
+            "●  WAITING"
+        )
         self.mic_status.setStyleSheet(
             f"""
             QLabel {{
                 color: {TEXT_SECONDARY};
-                font-size: 20px;
+                font-size: 27px;
                 font-weight: 900;
                 background: transparent;
             }}
@@ -794,8 +898,6 @@ class OverviewPage(QWidget):
         )
 
         waveform_frame = QFrame()
-        waveform_frame.setMinimumHeight(48)
-        waveform_frame.setMaximumHeight(58)
         waveform_frame.setStyleSheet(
             """
             QFrame {
@@ -806,30 +908,41 @@ class OverviewPage(QWidget):
             """
         )
 
-        waveform_layout = QVBoxLayout(waveform_frame)
-        waveform_layout.setContentsMargins(6, 2, 6, 2)
+        waveform_layout = QVBoxLayout(
+            waveform_frame
+        )
+        waveform_layout.setContentsMargins(
+            7,
+            2,
+            7,
+            2,
+        )
+
         waveform = WaveformWidget()
         waveform_layout.addWidget(waveform)
 
-        mic_detail_title = QLabel("MICROPHONE BOOM STATUS")
+        mic_detail_title = QLabel(
+            "MICROPHONE BOOM STATUS"
+        )
         mic_detail_title.setStyleSheet(
             f"""
             QLabel {{
                 color: {TEXT_SECONDARY};
-                font-size: 8px;
-                font-weight: 900;
-                letter-spacing: 1.2px;
+                font-size: 10px;
+                font-weight: 800;
                 background: transparent;
             }}
             """
         )
 
-        mic_detail = QLabel("FLIP-TO-MUTE  //  DETECTED")
+        mic_detail = QLabel(
+            "FLIP-TO-MUTE // DETECTED"
+        )
         mic_detail.setStyleSheet(
             f"""
             QLabel {{
                 color: {TEXT_SECONDARY};
-                font-size: 9px;
+                font-size: 10px;
                 font-weight: 700;
                 background: transparent;
             }}
@@ -838,20 +951,38 @@ class OverviewPage(QWidget):
 
         microphone.add_widget(self.mic_status)
         microphone.add_widget(waveform_frame)
+        microphone.layout.addSpacing(0)
         microphone.add_widget(mic_detail_title)
         microphone.add_widget(mic_detail)
-        status_grid.addWidget(microphone, 1, 0)
 
-        # ----------------------------------------------------
-        # DEVICE / RECEIVER DETAILS
-        # ----------------------------------------------------
+        grid.addWidget(
+            microphone,
+            1,
+            1,
+        )
 
-        device = CyberCard("SYSTEM  //  DEVICE", CYAN, "▣")
-        device.layout.setContentsMargins(14, 10, 14, 12)
+        # ====================================================
+        # SYSTEM DEVICE CARD
+        # ====================================================
 
-        self.firmware_value = self._make_value_box("--", compact=True)
+        device = CyberCard(
+            "SYSTEM // DEVICE",
+            CYAN,
+            "▣",
+        )
+
+        # Compact value boxes keep room for the Auto-Shutdown row.
+        self.firmware_value = self._make_value_box(
+            "--",
+            compact=True,
+        )
         self.connection_value = self._make_value_box(
             "USB RECEIVER",
+            compact=True,
+        )
+        self.device_status_value = self._make_value_box(
+            "●  CONNECTED",
+            green=True,
             compact=True,
         )
         self.auto_shutdown_value = self._make_value_box(
@@ -859,87 +990,100 @@ class OverviewPage(QWidget):
             compact=True,
         )
 
-        self._add_device_row(device, "FIRMWARE", self.firmware_value)
-        self._add_device_row(device, "CONNECTION", self.connection_value)
-        self._add_device_row(device, "AUTO POWER-OFF", self.auto_shutdown_value)
-
-        receiver_row = QHBoxLayout()
-        receiver_row.setSpacing(6)
-
-        receiver_label = QLabel("RECEIVER")
-        receiver_label.setStyleSheet(
-            f"""
-            QLabel {{
-                color: {TEXT_SECONDARY};
-                font-size: 8px;
-                font-weight: 900;
-                letter-spacing: 1px;
-                background: transparent;
-            }}
-            """
+        self._add_device_row(
+            device,
+            "FIRMWARE",
+            self.firmware_value,
         )
 
-        self.receiver_overview = self._make_value_box(
-            "●  CONNECTED",
-            green=True,
-            compact=True,
+        self._add_device_row(
+            device,
+            "CONNECTION",
+            self.connection_value,
         )
-        self.receiver_link = self._make_value_box(
-            "2.4 GHz",
-            compact=True,
+
+        self._add_device_row(
+            device,
+            "STATUS",
+            self.device_status_value,
         )
-        receiver_row.addWidget(receiver_label)
-        receiver_row.addStretch(1)
-        receiver_row.addWidget(self.receiver_overview)
-        receiver_row.addWidget(self.receiver_link)
-        device.layout.addLayout(receiver_row)
 
-        status_grid.addWidget(device, 1, 1)
+        self._add_device_row(
+            device,
+            "AUTO SHUTDOWN",
+            self.auto_shutdown_value,
+        )
 
-        dashboard.addWidget(status_panel, 0, 1)
+        grid.addWidget(
+            device,
+            1,
+            2,
+        )
 
         # ====================================================
-        # AUDIO CHAIN
+        # AUDIO CHAIN STATUS
         # ====================================================
 
-        audio_chain = CyberCard("ACTIVE AUDIO CHAIN", CYAN, "⌁")
-        audio_chain.layout.setContentsMargins(14, 10, 14, 12)
+        audio_chain = CyberCard(
+            "AUDIO // CHAIN STATUS",
+            CYAN,
+            "⌁",
+        )
 
         self.audio_chain_values = {}
         for name in ("EQUALIZER", "7.1 SURROUND", "HRIR", "PIPEWIRE DSP"):
-            value = self._make_value_box("NOT VERIFIED", compact=True)
-            value.setMinimumWidth(112)
+            value = self._make_value_box("NOT VERIFIED")
+            value.setMinimumWidth(132)
             self.audio_chain_values[name] = value
             self._add_device_row(audio_chain, name, value)
 
-        dashboard.addWidget(audio_chain, 1, 0)
+        grid.addWidget(
+            audio_chain,
+            2,
+            1,
+        )
 
         # ====================================================
-        # ACTIVE PROFILE / AUDIO CONFIGURATION
+        # AUDIO CONFIGURATION
         # ====================================================
 
-        audio_config = CyberCard("PROFILE  //  AUDIO CONFIGURATION", MAGENTA, "≋")
-        audio_config.layout.setContentsMargins(14, 10, 14, 12)
+        audio_config = CyberCard(
+            "AUDIO // CONFIGURATION",
+            MAGENTA,
+            "≋",
+        )
 
         self.audio_config_values = {}
         for name in ("ACTIVE PROFILE", "LFE / BASS", "SIDETONE"):
-            value = self._make_value_box("NOT VERIFIED", compact=True)
-            value.setMinimumWidth(112)
+            value = self._make_value_box("NOT VERIFIED")
+            value.setMinimumWidth(132)
             self.audio_config_values[name] = value
             self._add_device_row(audio_config, name, value)
 
-        dashboard.addWidget(audio_config, 1, 1)
+        grid.addWidget(
+            audio_config,
+            2,
+            2,
+        )
 
-        root.addLayout(dashboard, 1)
+        # Keep the new cards below the four compact status cards.
+        grid.setRowStretch(0, 1)
+        grid.setRowStretch(1, 1)
+        grid.setRowStretch(2, 1)
+
+        root.addLayout(grid, 1)
 
         # ====================================================
-        # LIVE SYSTEM VOLUME
+        # LIVE VOLUME
         # ====================================================
 
         self.volume_timer = QTimer(self)
         self.volume_timer.setInterval(250)
-        self.volume_timer.timeout.connect(self.update_system_volume)
+        self.volume_timer.timeout.connect(
+            self.update_system_volume
+        )
         self.volume_timer.start()
+
         self.update_system_volume()
 
     # ========================================================
