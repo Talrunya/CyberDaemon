@@ -12,7 +12,7 @@ from typing import Callable
 
 
 class DebianBackend:
-    RELEASE_API = "https://api.github.com/repos/Talrunya/CyberDaemon/releases/tags/v0.1.0-beta.5-debian-test.2"
+    RELEASE_API = "https://api.github.com/repos/Talrunya/CyberDaemon/releases/tags/v0.1.0-beta.5-debian-test.3"
     PACKAGE_NAME = "cyberdaemon_0.1.0.beta5-2_all.deb"
     RELEASE_DOWNLOAD_PREFIX = "https://github.com/Talrunya/CyberDaemon/releases/download/"
 
