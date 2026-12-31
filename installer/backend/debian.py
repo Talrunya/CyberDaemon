@@ -13,7 +13,7 @@ from typing import Callable
 
 class DebianBackend:
     RELEASE_API = "https://api.github.com/repos/Talrunya/CyberDaemon/releases/tags/v0.1.0-beta.7"
-    PACKAGE_NAME = "cyberdaemon_0.1.0~beta7-1_all.deb"
+    PACKAGE_NAME = "cyberdaemon_0.1.0.beta7-1_all.deb"
     RELEASE_DOWNLOAD_PREFIX = "https://github.com/Talrunya/CyberDaemon/releases/download/"
 
     def __init__(self):

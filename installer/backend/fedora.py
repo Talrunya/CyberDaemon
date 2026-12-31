@@ -15,7 +15,7 @@ class FedoraBackend:
     """Install CyberDaemon RPM packages on Fedora-family systems."""
 
     RELEASE_API = "https://api.github.com/repos/Talrunya/CyberDaemon/releases/tags/v0.1.0-beta.7"
-    PACKAGE_NAME = "cyberdaemon-0.1.0~beta7-1.noarch.rpm"
+    PACKAGE_NAME = "cyberdaemon-0.1.0.beta7-1.noarch.rpm"
     RELEASE_DOWNLOAD_PREFIX = "https://github.com/Talrunya/CyberDaemon/releases/download/"
 
     def __init__(self):
