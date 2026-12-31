@@ -1,28 +1,26 @@
-
 from __future__ import annotations
 
+import argparse
 import grp
 import os
 import pwd
 import re
 import stat
+import subprocess
+import tempfile
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
+from .hid import HS80HID, HIDInterface, open_hid_device
+from .hid_backend import detect_hid_backend
+
 
 VENDOR_ID = "1b1c"
 PRODUCT_ID = "0a97"
-
+RULE_PATH = Path("/etc/udev/rules.d/99-cyberdaemon-hs80.rules")
+RULE_MARKER = "# Managed by CyberDaemon: HS80 MAX access rule"
 HIDRAW_ROOT = Path("/sys/class/hidraw")
-DEVICE_ROOT = Path("/dev")
-
-UDEV_RULE_DIRS = (
-    Path("/etc/udev/rules.d"),
-    Path("/run/udev/rules.d"),
-    Path("/usr/lib/udev/rules.d"),
-    Path("/lib/udev/rules.d"),
-)
 
 
 @dataclass
@@ -45,16 +43,17 @@ class USBDevicePermission:
     group: str | None
     readable: bool
     writable: bool
+    backend: str = "unknown"
+    hid_path: str | None = None
+    openable: bool = False
     uevent: dict[str, str] = field(default_factory=dict)
     errors: list[str] = field(default_factory=list)
 
     @property
     def accessible(self) -> bool:
-        return (
-            self.recognized_hs80
-            and self.exists
-            and self.readable
-            and self.writable
+        return bool(
+            self.recognized_hs80 and self.exists and self.readable
+            and self.writable and self.openable
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -73,480 +72,383 @@ class USBPermissionReport:
     matching_udev_rules: list[UdevRuleMatch]
     scanned_rule_directories: list[str]
     warnings: list[str]
+    backend: str = "unknown"
+    api_style: str = "unknown"
 
     @property
     def hs80_devices(self) -> list[USBDevicePermission]:
-        return [
-            device
-            for device in self.devices
-            if device.recognized_hs80
-        ]
+        return [device for device in self.devices if device.recognized_hs80]
 
     @property
     def hs80_any_accessible(self) -> bool:
-        return any(
-            device.accessible
-            for device in self.hs80_devices
-        )
+        return any(device.accessible for device in self.hs80_devices)
 
     @property
     def hs80_all_accessible(self) -> bool:
         devices = self.hs80_devices
-
-        return bool(devices) and all(
-            device.accessible
-            for device in devices
-        )
+        return bool(devices) and all(device.accessible for device in devices)
 
     @property
     def hs80_accessible(self) -> bool:
-        """
-        True only if every recognized HS80 hidraw interface
-        is readable and writable by the current process.
-
-        This does not prove that the HID device can actually
-        be opened or that communication succeeds.
-        """
-        return self.hs80_all_accessible
+        """True when at least one actual HS80 vendor interface is fully usable."""
+        return self.hs80_any_accessible
 
     def to_dict(self) -> dict[str, Any]:
         result = asdict(self)
-
-        # Preserve the custom serialization of nested device objects.
-        result["devices"] = [
-            device.to_dict()
-            for device in self.devices
-        ]
-
+        result["devices"] = [device.to_dict() for device in self.devices]
         result["hs80_any_accessible"] = self.hs80_any_accessible
         result["hs80_all_accessible"] = self.hs80_all_accessible
         result["hs80_accessible"] = self.hs80_accessible
-
         return result
 
 
 def _read_text(path: Path) -> str | None:
     try:
-        return path.read_text(
-            encoding="utf-8",
-            errors="replace",
-        ).strip()
-
+        return path.read_text(encoding="utf-8", errors="replace").strip()
     except OSError:
         return None
-
-
-def _read_uevent(path: Path) -> dict[str, str]:
-    content = _read_text(path)
-
-    if not content:
-        return {}
-
-    result: dict[str, str] = {}
-
-    for line in content.splitlines():
-        if "=" not in line:
-            continue
-
-        key, value = line.split("=", 1)
-        result[key.strip()] = value.strip()
-
-    return result
-
-
-def _find_usb_ids(
-    sysfs_device: Path,
-) -> tuple[str | None, str | None]:
-    """Walk upwards through sysfs to locate the USB device IDs."""
-
-    try:
-        current = sysfs_device.resolve()
-
-    except OSError:
-        return None, None
-
-    for candidate in (current, *current.parents):
-        vendor = _read_text(candidate / "idVendor")
-        product = _read_text(candidate / "idProduct")
-
-        if vendor is not None and product is not None:
-            return vendor.lower(), product.lower()
-
-    return None, None
-
-
-def _extract_interface(sysfs_device: Path) -> str | None:
-    """
-    Read bInterfaceNumber from the USB interface directory.
-
-    HID_ID contains bus type, vendor ID and product ID.
-    It does not contain the USB interface number.
-    """
-
-    try:
-        current = sysfs_device.resolve()
-
-    except OSError:
-        return None
-
-    for candidate in (current, *current.parents):
-        value = _read_text(candidate / "bInterfaceNumber")
-
-        if value is not None:
-            if re.fullmatch(r"[0-9a-fA-F]{1,2}", value):
-                return value.lower().zfill(2)
-
-    return None
-
-
-def _hidraw_usb_ids(
-    sysfs_device: Path,
-    uevent: dict[str, str],
-) -> tuple[str | None, str | None]:
-    """
-    Prefer USB IDs found in the sysfs hierarchy.
-    Fall back to HID_ID from the kernel uevent.
-    """
-
-    vendor, product = _find_usb_ids(sysfs_device)
-
-    if vendor is not None and product is not None:
-        return vendor, product
-
-    parts = uevent.get("HID_ID", "").split(":")
-
-    if len(parts) == 3:
-        try:
-            vendor = f"{int(parts[1], 16):04x}"
-            product = f"{int(parts[2], 16):04x}"
-
-            return vendor, product
-
-        except ValueError:
-            pass
-
-    return None, None
-
-
-def _name_for_uid(uid: int) -> str:
-    try:
-        return pwd.getpwuid(uid).pw_name
-
-    except KeyError:
-        return str(uid)
-
-
-def _name_for_gid(gid: int) -> str:
-    try:
-        return grp.getgrgid(gid).gr_name
-
-    except KeyError:
-        return str(gid)
 
 
 def _current_username() -> str:
     try:
         return pwd.getpwuid(os.getuid()).pw_name
-
     except (KeyError, OSError):
         return str(os.getuid())
 
 
 def _current_user_groups() -> list[str]:
+    gids = set(os.getgroups())
+    gids.add(os.getgid())
+    names: list[str] = []
+    for gid in sorted(gids):
+        try:
+            names.append(grp.getgrgid(gid).gr_name)
+        except KeyError:
+            names.append(str(gid))
+    return names
+
+
+def _usb_node_from_hidapi_path(path: str) -> Path | None:
+    """Map libusb HIDAPI path like 1-3:1.4 to its /dev/bus/usb node."""
+    match = re.fullmatch(r"(\d+)-[^:]+:\d+", path)
+    if not match:
+        return None
+    sysfs_device = Path("/sys/bus/usb/devices") / match.group(1)
+    busnum = _read_text(sysfs_device / "busnum")
+    devnum = _read_text(sysfs_device / "devnum")
+    if busnum is None or devnum is None:
+        return None
     try:
-        gids = set(os.getgroups())
+        return Path("/dev/bus/usb") / f"{int(busnum):03d}" / f"{int(devnum):03d}"
+    except ValueError:
+        return None
 
-    except OSError:
-        gids = set()
 
+def _interface_for_hidraw(path: str) -> str | None:
+    sysfs = Path("/sys/class/hidraw") / Path(path).name / "device"
     try:
-        gids.add(os.getgid())
-
+        current = sysfs.resolve()
     except OSError:
-        pass
+        return None
+    for candidate in (current, *current.parents):
+        value = _read_text(candidate / "bInterfaceNumber")
+        if value and re.fullmatch(r"[0-9a-fA-F]{1,2}", value):
+            return value.lower().zfill(2)
+    return None
 
-    return [
-        _name_for_gid(gid)
-        for gid in sorted(gids)
-    ]
+
+def _node_for_interface(interface: HIDInterface, backend: str) -> Path | None:
+    if interface.path.startswith("/dev/"):
+        return Path(interface.path)
+    if backend == "libusb" or re.fullmatch(r"\d+-[^:]+:\d+", interface.path):
+        return _usb_node_from_hidapi_path(interface.path)
+    return None
 
 
-def _inspect_device(
-    sysfs_entry: Path,
-) -> USBDevicePermission:
-    device_name = sysfs_entry.name
-    device_path = DEVICE_ROOT / device_name
-    sysfs_device = sysfs_entry / "device"
-
+def _inspect_interface(interface: HIDInterface, backend: str) -> USBDevicePermission:
+    node = _node_for_interface(interface, backend)
     errors: list[str] = []
-    uevent = _read_uevent(sysfs_device / "uevent")
-
-    vendor, product = _hidraw_usb_ids(
-        sysfs_device,
-        uevent,
-    )
-
-    recognized = (
-        vendor == VENDOR_ID
-        and product == PRODUCT_ID
-    )
-
-    interface_number = _extract_interface(sysfs_device)
-
     exists = False
-    mode_string: str | None = None
-    owner_name: str | None = None
-    group_name: str | None = None
-    readable = False
-    writable = False
+    mode = owner = group = None
+    readable = writable = False
+    if node is None:
+        errors.append("Für den erkannten HID-Pfad konnte kein Zugriffs-Geräteknoten zugeordnet werden.")
+    else:
+        try:
+            info = node.stat()
+            exists = stat.S_ISCHR(info.st_mode)
+            if exists:
+                mode = stat.filemode(info.st_mode)
+                try:
+                    owner = pwd.getpwuid(info.st_uid).pw_name
+                except KeyError:
+                    owner = str(info.st_uid)
+                try:
+                    group = grp.getgrgid(info.st_gid).gr_name
+                except KeyError:
+                    group = str(info.st_gid)
+                readable = os.access(node, os.R_OK, effective_ids=True)
+                writable = os.access(node, os.W_OK, effective_ids=True)
+            else:
+                errors.append("Zugriffspfad ist kein Character-Device.")
+        except OSError as exc:
+            errors.append(f"Geräteknoten nicht zugänglich: {exc}")
 
-    try:
-        device_stat = device_path.stat()
-
-        exists = stat.S_ISCHR(device_stat.st_mode)
-
-        if not exists:
-            errors.append(
-                "Device path exists but is not a character device."
-            )
-        else:
-            mode_string = stat.filemode(device_stat.st_mode)
-            owner_name = _name_for_uid(device_stat.st_uid)
-            group_name = _name_for_gid(device_stat.st_gid)
-
-            readable = os.access(
-                device_path,
-                os.R_OK,
-                effective_ids=True,
-            )
-
-            writable = os.access(
-                device_path,
-                os.W_OK,
-                effective_ids=True,
-            )
-
-    except FileNotFoundError:
-        errors.append("Device node does not exist in /dev")
-
-    except OSError as exc:
-        errors.append(f"Device inspection failed: {exc}")
+    openable = False
+    if exists:
+        try:
+            probe = open_hid_device(interface.path, nonblocking=True)
+            probe.close()
+            openable = True
+        except Exception as exc:
+            errors.append(f"HID-Open-Test fehlgeschlagen: {type(exc).__name__}: {exc}")
 
     return USBDevicePermission(
-        device=str(device_path),
-        vendor_id=vendor,
-        product_id=product,
-        interface_number=interface_number,
-        recognized_hs80=recognized,
+        device=str(node) if node else "unbekannt",
+        vendor_id=f"{interface.vendor_id:04x}",
+        product_id=f"{interface.product_id:04x}",
+        interface_number=(f"{interface.interface:02x}" if interface.interface is not None else None),
+        recognized_hs80=(interface.vendor_id == int(VENDOR_ID, 16) and interface.product_id == int(PRODUCT_ID, 16)),
         exists=exists,
-        mode=mode_string,
-        owner=owner_name,
-        group=group_name,
+        mode=mode,
+        owner=owner,
+        group=group,
         readable=readable,
         writable=writable,
-        uevent=uevent,
+        backend=backend,
+        hid_path=interface.path,
+        openable=openable,
         errors=errors,
     )
 
 
-def _scan_udev_rules() -> tuple[
-    list[UdevRuleMatch],
-    list[str],
-]:
+def _scan_udev_rules() -> tuple[list[UdevRuleMatch], list[str]]:
     matches: list[UdevRuleMatch] = []
     scanned: list[str] = []
-
-    search_terms = (
-        VENDOR_ID,
-        PRODUCT_ID,
-        "corsair",
-    )
-
-    for directory in UDEV_RULE_DIRS:
+    for directory in (
+        Path("/etc/udev/rules.d"),
+        Path("/run/udev/rules.d"),
+        Path("/usr/lib/udev/rules.d"),
+        Path("/lib/udev/rules.d"),
+    ):
         try:
             if not directory.is_dir():
                 continue
-
             scanned.append(str(directory))
-
             rule_files = sorted(directory.glob("*.rules"))
-
         except OSError:
             continue
-
         for rule_file in rule_files:
             try:
-                lines = rule_file.read_text(
-                    encoding="utf-8",
-                    errors="replace",
-                ).splitlines()
-
+                lines = rule_file.read_text(encoding="utf-8", errors="replace").splitlines()
             except OSError:
                 continue
-
-            for line_number, line in enumerate(
-                lines,
-                start=1,
-            ):
+            for number, line in enumerate(lines, 1):
                 normalized = line.lower().strip()
-
-                if not normalized or normalized.startswith("#"):
-                    continue
-
-                if any(
-                    term in normalized
-                    for term in search_terms
+                if normalized and not normalized.startswith("#") and any(
+                    term in normalized for term in (VENDOR_ID, PRODUCT_ID, "cyberdaemon")
                 ):
-                    matches.append(
-                        UdevRuleMatch(
-                            file=str(rule_file),
-                            line_number=line_number,
-                            line=line.strip(),
-                        )
-                    )
-
+                    matches.append(UdevRuleMatch(str(rule_file), number, line.strip()))
     return matches, scanned
 
 
 def inspect_usb_permissions() -> USBPermissionReport:
-    username = _current_username()
     warnings: list[str] = []
-    devices: list[USBDevicePermission] = []
+    runtime = detect_hid_backend()
+    backend = runtime.active_backend
+    hid = HS80HID()
+    interfaces = hid.discover()
+    devices = [_inspect_interface(item, item.backend if item.backend != "unknown" else backend) for item in interfaces]
 
-    try:
-        if HIDRAW_ROOT.is_dir():
-            entries = sorted(
-                HIDRAW_ROOT.glob("hidraw*")
-            )
-
-            for entry in entries:
-                try:
-                    devices.append(
-                        _inspect_device(entry)
-                    )
-
-                except OSError as exc:
-                    warnings.append(
-                        f"Could not inspect {entry}: {exc}"
-                    )
-
-        else:
-            warnings.append(
-                f"Sysfs HIDRAW directory missing: {HIDRAW_ROOT}"
-            )
-
-    except OSError as exc:
-        warnings.append(
-            f"Could not enumerate hidraw devices: {exc}"
-        )
-
-    matching_rules, scanned_directories = _scan_udev_rules()
-
-    if not matching_rules:
-        warnings.append(
-            "No udev rule explicitly mentioning the HS80 IDs "
-            "or Corsair was found. Existing ACLs or generic "
-            "system rules may still provide access."
-        )
-
-    hs80_devices = [
-        device
-        for device in devices
-        if device.recognized_hs80
-    ]
-
-    if not hs80_devices:
-        warnings.append(
-            f"No HS80 receiver with USB ID "
-            f"{VENDOR_ID}:{PRODUCT_ID} was identified "
-            "among the current hidraw devices."
-        )
-
-    inaccessible = [
-        device
-        for device in hs80_devices
-        if not device.accessible
-    ]
-
-    if inaccessible:
-        warnings.append(
-            f"{len(inaccessible)} of {len(hs80_devices)} "
-            "recognized HS80 interface(s) do not have "
-            "complete read/write access."
-        )
+    if not interfaces:
+        warnings.append("HIDAPI hat keine HS80-Interfaces geliefert; sysfs-Fallback lieferte ebenfalls keine Geräte.")
+    if backend == "unknown":
+        warnings.append("Aktives HID-Backend ist nicht eindeutig. Es wird keine automatische udev-Regel ausgewählt.")
+    matching, scanned = _scan_udev_rules()
+    if not matching:
+        warnings.append("Keine passende HS80-/CyberDaemon-udev-Regel gefunden.")
+    if devices and not any(item.accessible for item in devices):
+        warnings.append("Kein HS80-Interface ist für den aktuellen Benutzer vollständig les- und schreibbar.")
 
     return USBPermissionReport(
         vendor_id=VENDOR_ID,
         product_id=PRODUCT_ID,
-        username=username,
+        username=_current_username(),
         user_groups=_current_user_groups(),
         devices=devices,
-        matching_udev_rules=matching_rules,
-        scanned_rule_directories=scanned_directories,
+        matching_udev_rules=matching,
+        scanned_rule_directories=scanned,
         warnings=warnings,
+        backend=backend,
+        api_style=runtime.api_style,
     )
 
 
-def print_usb_permission_report(
-    report: USBPermissionReport,
-) -> None:
-    print("=== CyberDaemon USB Permission Diagnostics ===")
+def build_udev_rule(backend: str, group_name: str | None = None) -> str:
+    """Build a narrowly scoped desktop ACL rule for the detected backend."""
+    backend = backend.lower().strip()
+    if backend not in {"hidraw", "libusb"}:
+        raise ValueError("Für udev muss das aktive Backend hidraw oder libusb sein.")
+    if group_name is not None and not re.fullmatch(r"[a-z_][a-z0-9_-]*", group_name):
+        raise ValueError("Ungültiger Gruppenname für die udev-Regel.")
 
+    access = 'TAG+="uaccess"'
+    if group_name:
+        access = f'GROUP="{group_name}", MODE="0660", {access}'
+    if backend == "hidraw":
+        rule = (
+            'SUBSYSTEM=="hidraw", KERNEL=="hidraw*", '
+            f'ATTRS{{idVendor}}=="{VENDOR_ID}", ATTRS{{idProduct}}=="{PRODUCT_ID}", {access}'
+        )
+    else:
+        rule = (
+            'SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", '
+            f'ATTR{{idVendor}}=="{VENDOR_ID}", ATTR{{idProduct}}=="{PRODUCT_ID}", {access}'
+        )
+    return RULE_MARKER + "\n" + rule + "\n"
+
+
+def _reload_udev(backend: str) -> None:
+    udevadm = Path("/usr/bin/udevadm")
+    if not udevadm.exists():
+        found = __import__("shutil").which("udevadm")
+        if found is None:
+            raise RuntimeError("udevadm wurde nicht gefunden.")
+        executable = found
+    else:
+        executable = str(udevadm)
+
+    subprocess.run([executable, "control", "--reload-rules"], check=True, timeout=15)
+
+    if backend in ("hidraw", "both", "unknown"):
+        subprocess.run(
+            [executable, "trigger", "--action=change", "--subsystem-match=hidraw"],
+            check=False, timeout=15,
+        )
+    if backend in ("libusb", "both", "unknown"):
+        subprocess.run(
+            [
+                executable, "trigger", "--action=change", "--subsystem-match=usb",
+                "--attr-match=idVendor=" + VENDOR_ID,
+                "--attr-match=idProduct=" + PRODUCT_ID,
+            ],
+            check=False, timeout=15,
+        )
+    subprocess.run([executable, "settle", "--timeout=10"], check=False, timeout=15)
+
+
+def ensure_udev_rule(
+    backend: str | None = None,
+    rule_path: Path = RULE_PATH,
+    group_name: str | None = None,
+    reload: bool = True,
+) -> Path:
+    """Install the generated rule. Must be called by the privileged installer helper."""
+    if os.geteuid() != 0:
+        raise PermissionError("udev-Regeln dürfen nur durch den privilegierten Installer geschrieben werden.")
+    if backend is None:
+        backend = detect_hid_backend().active_backend
+    content = build_udev_rule(backend, group_name)
+    rule_path = Path(rule_path)
+    rule_path.parent.mkdir(parents=True, exist_ok=True)
+
+    if rule_path.exists():
+        existing = rule_path.read_text(encoding="utf-8", errors="replace")
+        if RULE_MARKER not in existing:
+            raise FileExistsError(
+                f"{rule_path} existiert bereits und gehört nicht eindeutig CyberDaemon; Datei bleibt unverändert."
+            )
+
+    fd, temporary_name = tempfile.mkstemp(prefix=".cyberdaemon-hs80-", dir=str(rule_path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.chmod(temporary_name, 0o644)
+        os.replace(temporary_name, rule_path)
+    finally:
+        try:
+            os.unlink(temporary_name)
+        except FileNotFoundError:
+            pass
+
+    if reload:
+        _reload_udev(backend)
+    return rule_path
+
+
+def remove_udev_rule(rule_path: Path = RULE_PATH, reload: bool = True) -> bool:
+    """Remove only a rule file carrying CyberDaemon's ownership marker."""
+    if os.geteuid() != 0:
+        raise PermissionError("udev-Regeln dürfen nur durch den privilegierten Installer entfernt werden.")
+    rule_path = Path(rule_path)
+    if not rule_path.exists():
+        return False
+    content = rule_path.read_text(encoding="utf-8", errors="replace")
+    if RULE_MARKER not in content:
+        raise PermissionError(f"{rule_path} trägt keinen CyberDaemon-Eigentumsmarker und wird nicht entfernt.")
+    rule_path.unlink()
+    if reload:
+        _reload_udev("unknown")
+    return True
+
+
+def print_usb_permission_report(report: USBPermissionReport) -> None:
+    print("=== CyberDaemon USB/HID Permission Diagnostics ===")
     print(f"User:       {report.username}")
     print(f"USB ID:     {report.vendor_id}:{report.product_id}")
     print(f"Groups:     {', '.join(report.user_groups)}")
-
-    print("\n=== HIDRAW Devices ===")
-
+    print(f"Backend:    {report.backend}")
+    print(f"HID API:    {report.api_style}")
+    print("\n=== Enumerated HS80 Interfaces ===")
     if not report.devices:
-        print("No hidraw devices found.")
-
+        print("No HS80 HID interfaces found.")
     for device in report.devices:
-        status = (
-            "HS80"
-            if device.recognized_hs80
-            else "Other"
-        )
-
-        print(f"\n[{status}] {device.device}")
-        print(f"  USB ID:     {device.vendor_id}:{device.product_id}")
+        print(f"\n[HS80] HID path={device.hid_path} -> {device.device}")
         print(f"  Interface:  {device.interface_number}")
+        print(f"  Backend:    {device.backend}")
         print(f"  Exists:     {device.exists}")
         print(f"  Mode:       {device.mode}")
         print(f"  Owner:      {device.owner}")
         print(f"  Group:      {device.group}")
         print(f"  Read:       {device.readable}")
         print(f"  Write:      {device.writable}")
+        print(f"  Openable:   {device.openable}")
         print(f"  Accessible: {device.accessible}")
-
         for error in device.errors:
             print(f"  ERROR:      {error}")
-
     print("\n=== Matching udev Rules ===")
-
-    if not report.matching_udev_rules:
-        print("No explicitly matching rules found.")
-
     for rule in report.matching_udev_rules:
-        print(f"\n{rule.file}:{rule.line_number}")
-        print(f"  {rule.line}")
-
+        print(f"{rule.file}:{rule.line_number}: {rule.line}")
+    if not report.matching_udev_rules:
+        print("No matching rules found.")
     print("\n=== Warnings ===")
-
-    if not report.warnings:
-        print("None")
-
-    for warning in report.warnings:
-        print(f"- {warning}")
-
+    for warning in report.warnings or ["None"]:
+        print("- " + warning)
     print("\n=== Summary ===")
+    print(f"At least one usable interface: {report.hs80_any_accessible}")
+    print(f"All openable interfaces usable: {report.hs80_all_accessible}")
 
-    print(f"HS80 interfaces found:       {len(report.hs80_devices)}")
-    print(f"At least one accessible:     {report.hs80_any_accessible}")
-    print(f"All interfaces accessible:   {report.hs80_all_accessible}")
-    print(f"Complete read/write access:  {report.hs80_accessible}")
 
-    print(
-        "\nNote: Permission checks do not prove that "
-        "HID communication succeeds."
-    )
+def _main() -> int:
+    parser = argparse.ArgumentParser(description="CyberDaemon HS80 udev/permission helper")
+    group = parser.add_mutually_exclusive_group(required=True)
+    group.add_argument("--install-udev", action="store_true")
+    group.add_argument("--remove-udev", action="store_true")
+    group.add_argument("--inspect", action="store_true")
+    parser.add_argument("--backend", choices=("hidraw", "libusb"))
+    parser.add_argument("--group", dest="group_name")
+    args = parser.parse_args()
+
+    if args.install_udev:
+        print(ensure_udev_rule(args.backend, group_name=args.group_name))
+    elif args.remove_udev:
+        print("Removed" if remove_udev_rule() else "No CyberDaemon rule installed")
+    else:
+        print_usb_permission_report(inspect_usb_permissions())
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(_main())

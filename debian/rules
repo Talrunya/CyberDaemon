@@ -6,4 +6,4 @@
 override_dh_install:
 	dh_install
 	find debian/cyberdaemon/opt/cyberdaemon -type d \( -name __pycache__ -o -name .pytest_cache \) -prune -exec rm -rf {} +
-	find debian/cyberdaemon/opt/cyberdaemon -type f \( -name "*.pyc" -o -name "*.pyo" -o -name "*.bak" -o -name "*.bak.*" -o -name "*.bak-*" -o -name "*.backup-*" -o -name "*.pre-*" \) -delete
+	find debian/cyberdaemon/opt/cyberdaemon -type f \( -name "*.pyc" -o -name "*.pyo" -o -name "*.bak" -o -name "*.bak.*" -o -name "*.bak-*" -o -name "*.backup-*" -o -name "*.pre-*" -o -name "*.old" -o -name "*.orig" \) -delete

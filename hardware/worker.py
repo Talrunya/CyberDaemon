@@ -11,11 +11,10 @@ import wave
 from pathlib import Path
 from queue import Empty, Queue
 
-import hid
 
 from PySide6.QtCore import QThread, Signal
 
-from .hid import HS80HID
+from .hid import HS80HID, open_hid_device
 from .receiver import HS80Receiver
 from .headset import HEADSET_ENDPOINT, HS80Headset
 from .microphone_boost import (
@@ -796,7 +795,7 @@ class HardwareWorker(QThread):
     # =========================================================
 
     def _open_input_interface(self):
-        """Open the HS80 MAX consumer-control HID interface dynamically."""
+        """Open the consumer-control interface through the shared HID adapter."""
 
         try:
             hid_api = HS80HID()
@@ -804,27 +803,24 @@ class HardwareWorker(QThread):
             interface = hid_api.input_interface()
 
             if interface is None:
-                print("[HS80 AUDIO] Input HID interface not found.")
+                print("[HS80 AUDIO] Input HID interface not found or not accessible.")
+                for error in hid_api.discovery_errors:
+                    print("[HS80 AUDIO]", error)
                 return False
 
-            device = hid.device()
-            device.open_path(interface.path.encode())
-            device.set_nonblocking(True)
-
+            device = open_hid_device(interface.path, nonblocking=True)
             self._input_device = device
             self._input_path = interface.path
 
             print(
                 "[HS80 AUDIO] Input interface:",
                 interface.path,
-                f"(interface {interface.interface})",
+                f"(interface {interface.interface}, backend {interface.backend})",
             )
             return True
 
         except Exception as exc:
-            print(
-                f"[HS80 AUDIO] Input HID open failed: {exc}"
-            )
+            print(f"[HS80 AUDIO] Input HID open failed: {exc}")
             self._input_device = None
             self._input_path = None
             return False
